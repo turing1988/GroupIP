@@ -4,11 +4,23 @@ Surge 策略组面板，按 IPPure 风险分从低到高显示入口和落地 IP
 
 ## 在 iPhone 上安装
 
-在 Surge 的模块列表中通过 URL 添加以下地址，启用模块，进入策略页刷新。如果曾安装本地版，请先禁用旧模块。
+**[一键安装 GroupIP 到 Surge](surge:///install-module?url=https%3A%2F%2Fraw.githubusercontent.com%2Fturing1988%2FGroupIP%2Fmain%2FGroupIP.sgmodule)**
+
+GitHub 网页会过滤自定义协议链接。在 iPhone 上，复制下方完整链接，粘贴到 Safari 地址栏并前往，在 Surge 中确认安装。
+
+```text
+surge:///install-module?url=https%3A%2F%2Fraw.githubusercontent.com%2Fturing1988%2FGroupIP%2Fmain%2FGroupIP.sgmodule
+```
+
+**手动安装**
+
+也可以在 Surge 的模块列表中通过 URL 添加以下地址。
 
 ```text
 https://raw.githubusercontent.com/turing1988/GroupIP/main/GroupIP.sgmodule
 ```
+
+如果曾安装本地版，请先禁用旧模块。安装后启用 GroupIP，进入策略页刷新。
 
 脚本从本仓库 main 分支加载，更新间隔设为 24 小时。进入策略页时，距离上次刷新满 15 分钟会自动检测，也可手动刷新。
 
