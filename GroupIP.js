@@ -1,4 +1,4 @@
-// GroupIP 2.22.2 | Surge iOS | No routing changes. Only GET requests.
+// GroupIP 2.22.3 | Surge iOS | No routing changes. Only GET requests.
 // Set false to skip known direct routes. Dynamic groups may still use DIRECT.
 const includeDirect = true;
 const lookupParallel = 4;
@@ -28,9 +28,19 @@ function stored(key){
 function save(key,value){
   try{return $persistentStore.write(JSON.stringify(value),key)!==false;}catch(_){return false;}
 }
+// Surge exposes plain text. Use sans-serif bold digits only in the two headers.
+function headerDigits(text){
+  return text.replace(/[0-9]/g,d=>String.fromCodePoint(0x1D7EC+Number(d)));
+}
+function summaryLine(value){
+  return field('统计',headerDigits(value));
+}
 function cachedPanel(last){
-  return last?.panel?.title&&typeof last.panel.content==='string'?{...last.panel,content:last.panel.content.replace(/^纯净度 /,'统计 ')}:
-    {title:'策略组入口与落地',content:'点按刷新 · 直连组也会访问 IPPure',icon:'network'};
+  const panel=last?.panel;
+  if(!panel?.title||typeof panel.content!=='string')
+    return {title:'策略组入口与落地',content:'点按刷新 · 直连组也会访问 IPPure',icon:'network'};
+  const content=panel.content.replace(/^(?:纯净度|统计):? +([^\n]*)/,(_,value)=>summaryLine(value));
+  return {...panel,title:headerDigits(panel.title),content};
 }
 function cronDue(last){
   const prior=last?.started??last?.time;
@@ -192,7 +202,7 @@ function end(message) {
   const summary=bands.slice(0,4).map((b,i)=>counts[i] ? b[1]+' '+counts[i] : '').filter(Boolean);
   if (counts[4]) summary.push('⚪ ? '+counts[4]);
   if (timeouts) summary.push('⚪ - '+timeouts);
-  if (summary.length) lines.push('统计 '+summary.join(' '));
+  if (summary.length) lines.push(summaryLine(summary.join(' ')));
   if (partial) lines.push('仅读到手选组');
   if (message) lines.push(message);
   const waiting = queue.filter(j => !j.url).length;
@@ -203,10 +213,10 @@ function end(message) {
     try { $persistentStore.write(String(pending ? pending.index : 0), cursorKey); } catch (_) {}
   }
   const missing=queue.filter(r=>r.url && r.target!=='DIRECT'&&!r.entryIP).length;
-  if(missing) console.log('[GroupIP 2.22.2] 未匹配入口 '+missing);
+  if(missing) console.log('[GroupIP 2.22.3] 未匹配入口 '+missing);
   const highest = [3,2,1,0,4].find(i => counts[i]) ?? 4;
   const panel={
-    title: '出口 ' + count + '/' + rows.length + ' · 已评 ' + (count-counts[4]) + ' · ' + pad(now.getHours()) + ':' + pad(now.getMinutes()),
+    title: headerDigits('出口 ' + count + '/' + rows.length + ' · 已评 ' + (count-counts[4]) + ' · ' + pad(now.getHours()) + ':' + pad(now.getMinutes())),
     content: lines.join('\n'), icon: 'network', 'icon-color': bands[highest][3]
   };
   if(isPanel||isCron)finishPanel(panel,count);
