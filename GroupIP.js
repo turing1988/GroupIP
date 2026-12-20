@@ -1,4 +1,4 @@
-// GroupIP 2.8.0 | Surge iOS | No routing changes. Only GET requests.
+// GroupIP 2.9.0 | Surge iOS | No routing changes. Only GET requests.
 // Set false to skip known direct routes. Dynamic groups may still use DIRECT.
 const includeDirect = true;
 const parallel = 4;
@@ -61,7 +61,7 @@ function shortDetail(text) {
 }
 // Each Chinese label is two characters. ASN uses its natural width.
 function field(key, value) {
-  return key + '：' + value;
+  return key + ': ' + value;
 }
 function addressLines(side, address, location, attributes, provider) {
   const lines=[field(side,shortDetail(address))];
@@ -130,7 +130,7 @@ function end(message) {
       const key=r.entry||r.error||'查询未完成';
       reasons.set(key,(reasons.get(key)||0)+1);
     }
-    console.log('[GroupIP 2.8] 外部节点名 '+external.size+'，入口缺失 '+failures.length+'，'+
+    console.log('[GroupIP 2.9] 外部节点名 '+external.size+'，入口缺失 '+failures.length+'，'+
       Array.from(reasons,([k,v])=>k+' × '+v).join('，'));
   }
   const highest = [3,2,1,0,4].find(i => counts[i]) ?? 4;
