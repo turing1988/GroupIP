@@ -1,4 +1,4 @@
-// GroupIP 2.22.3 | Surge iOS | No routing changes. Only GET requests.
+// GroupIP 2.22.4 | Surge iOS | No routing changes. Only GET requests.
 // Set false to skip known direct routes. Dynamic groups may still use DIRECT.
 const includeDirect = true;
 const lookupParallel = 4;
@@ -15,6 +15,7 @@ const requestTimeout=8;
 const scriptTimeout=60;
 const refreshMinutes=integerOption('refresh');
 const cronEnabled=Number.isSafeInteger(refreshMinutes*60000)&&refreshMinutes*60>scriptTimeout;
+const panelIcon='checkmark.shield.fill';
 const panelKey='GroupIP_lastPanel_v1',lockKey='GroupIP_running_v1';
 const isCron=options.includes('mode=cron')||(typeof $cronexp==='string'&&!!$cronexp.trim());
 const trigger=typeof $trigger==='string'?$trigger:'';
@@ -38,9 +39,9 @@ function summaryLine(value){
 function cachedPanel(last){
   const panel=last?.panel;
   if(!panel?.title||typeof panel.content!=='string')
-    return {title:'策略组入口与落地',content:'点按刷新 · 直连组也会访问 IPPure',icon:'network'};
+    return {title:'策略组入口与落地',content:'点按刷新 · 直连组也会访问 IPPure',icon:panelIcon,'icon-color':bands[4][3]};
   const content=panel.content.replace(/^(?:纯净度|统计):? +([^\n]*)/,(_,value)=>summaryLine(value));
-  return {...panel,title:headerDigits(panel.title),content};
+  return {...panel,icon:panelIcon,'icon-color':panel['icon-color']||bands[4][3],title:headerDigits(panel.title),content};
 }
 function cronDue(last){
   const prior=last?.started??last?.time;
@@ -213,11 +214,11 @@ function end(message) {
     try { $persistentStore.write(String(pending ? pending.index : 0), cursorKey); } catch (_) {}
   }
   const missing=queue.filter(r=>r.url && r.target!=='DIRECT'&&!r.entryIP).length;
-  if(missing) console.log('[GroupIP 2.22.3] 未匹配入口 '+missing);
+  if(missing) console.log('[GroupIP 2.22.4] 未匹配入口 '+missing);
   const highest = [3,2,1,0,4].find(i => counts[i]) ?? 4;
   const panel={
     title: headerDigits('出口 ' + count + '/' + rows.length + ' · 已评 ' + (count-counts[4]) + ' · ' + pad(now.getHours()) + ':' + pad(now.getMinutes())),
-    content: lines.join('\n'), icon: 'network', 'icon-color': bands[highest][3]
+    content: lines.join('\n'), icon: panelIcon, 'icon-color': bands[highest][3]
   };
   if(isPanel||isCron)finishPanel(panel,count);
   if(isCron)$done();

@@ -484,3 +484,23 @@ async function runtimeChecks(){
  console.log('Disabled Cron: '+lines.length*2+' calls, no API access. Timer cleanup, log privacy and cache ownership passed.');
 }
 runtimeChecks().catch(e=>{console.error(e);process.exitCode=1});
+
+{
+ const icon='checkmark.shield.fill';
+ const mod=fs.readFileSync('GroupIP.sgmodule','utf8');
+ assert(mod.split('\n').find(l=>l.startsWith('GroupIP = ')).includes('icon='+icon+',icon-color=#92969D'));
+ for(const [score,color] of [[null,'#92969D'],[0,'#30B86C'],[20,'#E9B600'],[40,'#F48B27'],[70,'#F34B45'],[100,'#F34B45']]){
+   let output;
+   const c={score,$done:r=>output=r};
+   vm.runInNewContext(src.split('// Panel entry point')[0],c);
+   assert.equal(c.cachedPanel(null).icon,icon);
+   assert.equal(c.cachedPanel(null)['icon-color'],'#92969D');
+   vm.runInNewContext("rows=[score,null,score===null?null:0].map(score=>({group:'G',target:'N',ip:'192.0.2.1',score}));end()",c);
+   assert.equal(output.icon,icon);
+   assert.equal(output['icon-color'],color);
+   const old=c.cachedPanel({panel:{...output,icon:'network'}});
+   assert.equal(old.icon,icon);
+   assert.equal(old['icon-color'],color);
+ }
+ console.log('Shield and dynamic colors passed');
+}

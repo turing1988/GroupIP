@@ -4,9 +4,11 @@ Surge 面板按策略组顺序显示当前节点的入口与落地 IP、位置�
 
 **[一键安装到 Surge](surge:///install-module?url=https%3A%2F%2Fraw.githubusercontent.com%2Fturing1988%2FGroupIP%2Fmain%2FGroupIP.sgmodule)** · [模块地址](https://raw.githubusercontent.com/turing1988/GroupIP/main/GroupIP.sgmodule)
 
-![GroupIP v2.22.3 面板预览（模拟数据）](preview.png?v=2.22.3)
+![GroupIP v2.22.4 面板预览（模拟数据）](preview.png?v=2.22.4)
 
-风险分越低越好。🟢 0–19　🟡 20–39　🟠 40–69　🔴 70–99（显示上限）
+风险分越低越好。盾牌颜色跟随最高风险分，无评分时为灰色。
+
+🟢 0–19　🟡 20–39　🟠 40–69　🔴 70–99（显示上限）
 
 `?` 未评分 · `-` 超时 · `Q` 备用评分。“直连”仅表示入口与落地 IP 相同。
 
