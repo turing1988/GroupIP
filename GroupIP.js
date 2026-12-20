@@ -1,4 +1,4 @@
-// GroupIP 2.9.0 | Surge iOS | No routing changes. Only GET requests.
+// GroupIP 2.10.0 | Surge iOS | No routing changes. Only GET requests.
 // Set false to skip known direct routes. Dynamic groups may still use DIRECT.
 const includeDirect = true;
 const parallel = 4;
@@ -87,13 +87,13 @@ function renderRow(r) {
     const location = cityByIP.get(ip) || (same && r.place) || place || '城市未知';
     const org = provider.join(' · ');
     lines.push(...addressLines('入口',ip+source,location,entryLabel(ip),
-      same && (!org || org==='运营商 未知') ? r.network : org));
+      preferredProvider(ip,same && (!org || org==='运营商 未知') ? r.network : org)));
   } else {
     lines.push(...addressLines('入口',direct ? '直连' : entry || '未取得'));
   }
   lines.push('');
   if(r.ip) {
-    lines.push(...addressLines('落地',r.ip,cityByIP.get(r.ip)||r.place||'城市未知',attributes,r.network));
+    lines.push(...addressLines('落地',r.ip,cityByIP.get(r.ip)||r.place||'城市未知',attributes,preferredProvider(r.ip,r.network)));
   } else {
     lines.push(...addressLines('落地',r.error || (r.deferred ? '待下轮检测' : '本轮超时')));
   }
@@ -130,7 +130,7 @@ function end(message) {
       const key=r.entry||r.error||'查询未完成';
       reasons.set(key,(reasons.get(key)||0)+1);
     }
-    console.log('[GroupIP 2.9] 外部节点名 '+external.size+'，入口缺失 '+failures.length+'，'+
+    console.log('[GroupIP 2.10] 外部节点名 '+external.size+'，入口缺失 '+failures.length+'，'+
       Array.from(reasons,([k,v])=>k+' × '+v).join('，'));
   }
   const highest = [3,2,1,0,4].find(i => counts[i]) ?? 4;
@@ -452,44 +452,83 @@ async function completeEntryTypes(){
   } catch(_) {}
 }
 
-function lookupCity(ip) {
-  return new Promise(resolve=>{
-    try {
-      $httpClient.get({url:'https://ipwho.is/'+ip+'?lang=zh-CN&fields=success,country_code,country,region,city',
-        timeout:2,'auto-redirect':false},(err,res,body)=>{
-        if(res && +res.status===429) limited=true;
-        try {
-          if(!err && res && +res.status===200) {
-            const d=JSON.parse(body);
-            if(d.success===true && chineseCity(d.city)) cityByIP.set(ip,locationOf(ip,d));
-          }
-        } catch (_) {}
-        resolve();
-      });
-    } catch (_) {resolve();}
-  });
+// Keep ISP names distinct from AS owners and bare AS numbers.
+const providers=new Map();
+const providerKey='GroupIP_provider_v1';
+const lookupISP=options.includes('isp=1');
+function providerName(value){
+  const name=clean(value).replace(/^AS\d+[\s:-]+/i,'').trim();
+  return /^(?:unknown|n\/a|null|none|未知|-+|(?:AS)?\d+)$/i.test(name) ? '' : name;
 }
-let limited=false;
+function rememberProvider(ip,data) {
+  const prev=providers.get(ip)||{};
+  const isp=providerName(data.isp);
+  const org=providerName(data.org);
+  const asn=String(data.asn||'').replace(/^AS/i,'');
+  providers.set(ip,{isp:prev.isp||isp,org:org||prev.org,asn:/^[1-9]\d{0,9}$/.test(asn)?'AS'+asn:prev.asn});
+}
+function preferredProvider(ip,fallback){
+  const info=providers.get(ip)||{};
+  const raw=clean(fallback).replace(/^运营商 /,'');
+  const owner=providerName(raw.replace(/\s+AS\d+$/i,''));
+  return info.isp || info.org || owner || raw.match(/AS\d+$/i)?.[0] || info.asn || '未知';
+}
+function applyLookup(ip,d){
+  if(!d || d.success!==true || (d.ip && canonical(d.ip)!==canonical(ip))) return;
+  if(!cityByIP.has(ip) && chineseCity(d.city)) cityByIP.set(ip,locationOf(ip,d));
+  if(d.connection) rememberProvider(ip,d.connection);
+}
 async function completeCities(){
   if(!onlineCities || finished) return;
-  const pending=new Set();
+  const pending=new Set(), now=Date.now(), ttl=6*3600000;
+  let cache=new Map();
+  try{
+    const saved=JSON.parse($persistentStore.read(providerKey)||'[]');
+    if(Array.isArray(saved)) cache=new Map(saved.filter(item=>Array.isArray(item)&&
+      item[1]?.until>now&&item[1].until<=now+ttl));
+  }catch(_){}
   function collect(ip,place){
     if(!publicAddress(ip))return;
-    if(!place || place.endsWith('未知'))pending.add(ip);
-    else cityByIP.set(ip,place);
+    if(place && !place.endsWith('未知'))cityByIP.set(ip,place);
+    if(cache.has(ip))applyLookup(ip,cache.get(ip));
+    pending.add(ip);
   }
   for(const r of rows){
     collect(r.ip,r.place);
     const [ip,place]=clean(r.entry).split(' · ');
-    collect(ip,place);
+    if(r.target!=='DIRECT')collect(ip,place);
   }
-  const ips=[...pending].filter(ip=>!cityByIP.has(ip));
+  const ips=[...pending].filter(ip=>!cache.has(ip) &&
+    (!cityByIP.has(ip) || (lookupISP&&!providers.get(ip)?.isp)));
+  if(!ips.length)return;
+  let limited=false;
   const deadline=Date.now()+3200;
-  let i=0;
-  async function query(){
-    while(!finished && !limited && i<ips.length && Date.now()<deadline)await lookupCity(ips[i++]);
-  }
-  await bounded(Promise.all(Array.from({length:Math.min(4,ips.length)},query)),3500,null);
+  await bounded(pool(ips,async ip=>{
+    if(limited||Date.now()>=deadline)return;
+    const url='https://ipwho.is/'+ip+'?lang=zh-CN&fields=ip,success,country_code,city,connection';
+    await new Promise(resolve=>{
+      try {
+        $httpClient.get({url,timeout:2,'auto-redirect':false,'auto-cookie':false},(err,res,body)=>{
+          if(+res?.status===429) limited=true;
+          try {
+            if(!finished&&!err&&+res?.status===200){
+              const d=JSON.parse(body);
+              if(d.success===true && (!d.ip||canonical(d.ip)===canonical(ip))){
+                const record={success:true,ip,city:chineseCity(d.city),until:now+ttl,
+                  connection:{isp:providerName(d.connection?.isp),org:providerName(d.connection?.org),asn:d.connection?.asn}};
+                if(record.city||record.connection.isp||record.connection.org){
+                  cache.set(ip,record);
+                  applyLookup(ip,record);
+                }
+              }
+            }
+          } catch(_) {}
+          resolve();
+        });
+      } catch(_){resolve();}
+    });
+  }),3500,null);
+  if(cache.size)try{$persistentStore.write(JSON.stringify([...cache].slice(-256)),providerKey);}catch(_){}
 }
 // AS owner is a network attribution, not necessarily a retail ISP.
 function network(ip,data={}){
@@ -672,6 +711,8 @@ function parse(body){
   try{d=JSON.parse(body);}catch(_){return {error:'非 JSON 响应'};}
   const ip=literal(d&&d.ip);
   if(!ip) return {error:'无有效 IP'};
+  const isp=providerName(d.isp)||providerName(d.connection?.isp);
+  if(isp) rememberProvider(ip,{isp});
   const n=d.fraudScore;
   const score=(typeof n==='number'||(typeof n==='string'&&/^\d+(\.\d+)?$/.test(n)))&&+n>=0&&+n<=100?+n:null;
   return {ip,score,place:locationOf(ip,d),

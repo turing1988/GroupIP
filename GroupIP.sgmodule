@@ -2,12 +2,12 @@
 #!desc=显示各策略组的入口与落地 IP、位置、属性、ASN 及落地纯净度。
 #!category=网络检测
 #!author=turing1988
-#!version=2.9.0
-#!arguments=subscription:1,dns:0,entry:1
-#!arguments-desc=subscription=1 允许向原 HTTPS 订阅地址补查入口。dns=1 允许向 Google DNS 查询缺失的节点域名。entry=1 允许向 Cotoax 和 ipaddress.you 查询公网入口属性。0 为关闭。
+#!version=2.10.0
+#!arguments=subscription:1,dns:0,entry:1,isp:1
+#!arguments-desc=subscription=1 允许向原 HTTPS 订阅地址补查入口。dns=1 允许向 Google DNS 查询缺失的节点域名。entry=1 允许向 Cotoax 和 ipaddress.you 查询公网入口属性。isp=1 允许向 ipwho.is 补查公网 IP 的运营商。0 为关闭。
 
 [Panel]
 GroupIP = title="策略组入口与落地",content="点按刷新 · 直连组也会访问 IPPure",script-name=GroupIPCheck,update-interval=900
 
 [Script]
-GroupIPCheck = type=generic,script-path=https://raw.githubusercontent.com/turing1988/GroupIP/main/GroupIP.js,argument="subscription={{{subscription}}}&dns={{{dns}}}&entry={{{entry}}}",script-update-interval=86400,timeout=60
+GroupIPCheck = type=generic,script-path=https://raw.githubusercontent.com/turing1988/GroupIP/main/GroupIP.js,argument="subscription={{{subscription}}}&dns={{{dns}}}&entry={{{entry}}}&isp={{{isp}}}",script-update-interval=86400,timeout=60

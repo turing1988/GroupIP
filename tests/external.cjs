@@ -139,3 +139,38 @@ entryTests().catch(e=>{console.error(e);process.exitCode=1});
  assert.equal(c.organization('运营商 中国电信股份有限公司 AS4134'),'中国电信');
  console.log(panel);
 }
+
+// A known city must not prevent an ISP lookup. Keep entry and exit separate.
+async function providerTests(){
+ const cache=new Map(), calls=[];
+ async function run(mode,fail=false){
+  const c={$argument:mode,setTimeout:()=>{},$persistentStore:{read:k=>cache.get(k),write:(v,k)=>cache.set(k,v)},
+   $httpClient:{get:(o,cb)=>{
+     const ip=o.url.split('/')[3].split('?')[0];
+     calls.push(ip);
+     if(fail)return cb(null,{status:429},'');
+     cb(null,{status:200},JSON.stringify({success:true,ip,city:'伦敦',
+       connection:{isp:ip==='1.1.1.1'?'Access ISP':'Transit ISP',org:'Parent Company',asn:64501}}));
+   }}};
+  vm.runInNewContext(src.split('setTimeout(()=>end(')[0],c);
+  c.row={group:'A',target:'A1',ip:'8.8.8.8',place:'东京',network:'运营商 Exit AS64512',
+    entry:'1.1.1.1 · 香港 · 运营商 Entry AS64513（连接）'};
+  await vm.runInNewContext('rows=[row,row];completeCities()',c);
+  assert.equal(c.preferredProvider('x','运营商 AS123'),'AS123');
+  assert.equal(c.preferredProvider('y','运营商 Parent AS123'),'Parent');
+  c.rememberProvider('z',{isp:'N/A',org:'Owner',asn:123});
+  assert.equal(c.preferredProvider('z','运营商 AS123'),'Owner');
+  return c.renderRow(c.row);
+ }
+ assert((await run('isp=0')).includes('ASN: Entry'));
+ assert.equal(calls.length,0);
+ const panel=await run('isp=1');
+ assert(panel.includes('ASN: Access ISP\n\n落地: 8.8.8.8\n位置: 东京'));
+ assert(panel.endsWith('ASN: Transit ISP'));
+ assert.equal(await run('isp=1'),panel);
+ assert.equal(calls.length,2);
+ cache.clear();
+ assert((await run('isp=1',true)).endsWith('ASN: Exit'));
+ console.log('ISP checks passed');
+}
+providerTests().catch(e=>{console.error(e);process.exitCode=1});
