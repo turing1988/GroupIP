@@ -1,8 +1,8 @@
 #!name=策略组入口与落地 · GroupIP
-#!desc=显示各策略组的入口与落地 IP、位置、属性、运营商及落地纯净度。
+#!desc=显示各策略组的入口与落地 IP、位置、属性、ASN 及落地纯净度。
 #!category=网络检测
 #!author=turing1988
-#!version=2.4.0
+#!version=2.5.0
 #!arguments=subscription:1,dns:0,entry:1
 #!arguments-desc=subscription=1 允许向原 HTTPS 订阅地址补查入口。dns=1 允许向 Google DNS 查询缺失的节点域名。entry=1 允许向 Cotoax 和 ipaddress.you 查询公网入口属性。0 为关闭。
 
