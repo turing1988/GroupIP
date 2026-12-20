@@ -30,5 +30,6 @@ GroupIP 不请求订阅地址，不查 DNS 缓存，不切换节点。直连检�
 
 - `entry=1` 向 Cotoax 或 ipaddress.you 查询公网入口属性。
 - `isp=1` 向 ipwho.is 补查公网 IP 的运营商。
+- `v6=1` 公网 IPv6 落地属性缺失时也用入口属性服务补查。仍缺属性或运营商时，将对应 IPv6 提交给 [IPQuery](https://ipquery.io/developers/api/)，分别受 `entry` 和 `isp` 开关控制。
 
-两项默认开启，设为 `0` 可分别关闭。缺少城市时仍会请求 ipwho.is。属性和归属信息仅供参考，成功结果在本地缓存 6 小时。
+三项默认开启，设为 `0` 可分别关闭。缺少城市时仍会请求 ipwho.is。属性和归属信息仅供参考，成功结果在本地缓存 6 小时。

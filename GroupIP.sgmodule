@@ -2,12 +2,12 @@
 #!desc=显示各策略组的入口与落地 IP、位置、属性、运营商及落地纯净度。
 #!category=网络检测
 #!author=turing1988
-#!version=2.15.0
-#!arguments=entry:1,isp:1
-#!arguments-desc=entry=1 允许向 Cotoax 和 ipaddress.you 查询公网入口属性。isp=1 允许向 ipwho.is 补查公网 IP 的运营商。0 为关闭。
+#!version=2.16.0
+#!arguments=entry:1,isp:1,v6:1
+#!arguments-desc=entry=1 允许向 Cotoax 和 ipaddress.you 查询公网入口属性。isp=1 允许向 ipwho.is 补查公网 IP 的运营商。v6=1 允许对缺失信息的公网 IPv6 补查属性和运营商，备用服务为 IPQuery。0 为关闭。
 
 [Panel]
 GroupIP = title="策略组入口与落地",content="点按刷新 · 直连组也会访问 IPPure",script-name=GroupIPCheck,update-interval=900
 
 [Script]
-GroupIPCheck = type=generic,script-path=https://raw.githubusercontent.com/turing1988/GroupIP/main/GroupIP.js,argument="entry={{{entry}}}&isp={{{isp}}}",script-update-interval=86400,timeout=60
+GroupIPCheck = type=generic,script-path=https://raw.githubusercontent.com/turing1988/GroupIP/main/GroupIP.js,argument="entry={{{entry}}}&isp={{{isp}}}&v6={{{v6}}}",script-update-interval=86400,timeout=60

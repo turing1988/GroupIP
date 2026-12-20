@@ -189,3 +189,56 @@ async function orderAndIPv6(){
  console.log('Configuration order, node name and IPv6 checks passed');
 }
 orderAndIPv6().catch(e=>{console.error(e);process.exitCode=1});
+
+// Exercise the complete Surge flow without contacting any external service.
+async function ipv6EnrichmentTests(){
+  const a='2606:4700:4700::1111', b='2001:4860:4860::8888';
+  async function run(options,mode){
+    const calls=[],records=[],logs=[],saved=new Map();
+    saved.set('GroupIP_provider_v2',JSON.stringify([[a,{success:true,ip:a,city:'东京',until:Date.now()+60000}]]));
+    let output;
+    const c={setTimeout:()=>{},$argument:options,console:{log:s=>logs.push(s)},
+      $persistentStore:{read:k=>saved.get(k),write:(v,k)=>saved.set(k,v)},
+      $surge:{selectGroupDetails:()=>({decisions:{Z:'one',A:'two'}})},
+      $httpAPI:(m,p,body,cb)=>cb(p.includes('policies?')?{'policy-groups':['Z','A']}:p.endsWith('recent')?{requests:records}:{}),
+      $httpClient:{get:(o,cb)=>{
+        const url=o.url;
+        calls.push(url);
+        const ok=x=>cb(null,{status:200},JSON.stringify(x));
+        if(o.policy){
+          records.push({URL:url,remoteAddress:'[2606:4700:4700:0000:0000:0000:0000:1111]:443'});
+          return ok({ip:b,city:'Tokyo',fraudScore:31,isBroadcast:'false'});
+        }
+        if(url.includes('ipwho.is'))return mode==='partial'?ok({ip:a,success:true,connection:{isp:'Recovered ISP'}}):cb(null,{status:429},'');
+        if(url.includes('api.ipquery.io')){
+          const ip=url.split('/')[3].split('?')[0];
+          return ok({ip:mode==='mismatch'?'2001:db8::4':ip===a?'2606:4700:4700:0:0:0:0:1111':b,
+            isp:{isp:ip===a?'Entry ISP':'Exit ISP'},risk:{is_datacenter:ip===b,is_mobile:ip===a}});
+        }
+        if(mode==='partial'&&url.includes('cotoax'))return ok({ip:decodeURIComponent(url.split('ip=')[1]),type:'Residential'});
+        cb('timeout');
+      }},$done:r=>{output=r.content}};
+    vm.runInNewContext(src,c);
+    for(let n=0;n<8&&!output;n++) await new Promise(setImmediate);
+    assert(output);
+    assert(!logs.join('').includes(a));
+    return {output,calls};
+  }
+  const opt='entry=1&isp=1&v6=1';
+  const full=await run(opt,'offline');
+  assert(full.output.includes('属性: 移动网络\n网络: Entry ISP'));
+  assert(full.output.includes('属性: 机房·原生\n网络: Exit ISP'));
+  assert(full.output.startsWith('🟡 31 Z→one'));
+  assert.equal(full.calls.filter(x=>x.includes('ipquery.io')).length,2);
+  const partial=await run(opt,'partial');
+  assert(partial.output.includes('属性: 住宅\n网络: Recovered ISP'));
+  assert(partial.calls.some(x=>x.includes('ipwho.is/'+a)));
+  const bad=await run(opt,'mismatch');
+  assert(!/Entry ISP|Exit ISP|属性: 机房/.test(bad.output));
+  for(const options of ['entry=0&isp=0&v6=1','entry=1&isp=1&v6=0']){
+    const off=await run(options,'offline');
+    assert(!off.calls.some(x=>x.includes('ipquery.io')));
+  }
+  console.log('IPv6 enrichment checks passed');
+}
+ipv6EnrichmentTests().catch(e=>{console.error(e);process.exitCode=1});

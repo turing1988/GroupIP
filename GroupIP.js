@@ -1,4 +1,4 @@
-// GroupIP 2.15.0 | Surge iOS | No routing changes. Only GET requests.
+// GroupIP 2.16.0 | Surge iOS | No routing changes. Only GET requests.
 // Set false to skip known direct routes. Dynamic groups may still use DIRECT.
 const includeDirect = true;
 const parallel = 4;
@@ -114,7 +114,7 @@ function end(message) {
     try { $persistentStore.write(String(pending ? pending.index : 0), cursorKey); } catch (_) {}
   }
   const missing=queue.filter(r=>r.url && r.target!=='DIRECT'&&!r.entryIP).length;
-  if(missing) console.log('[GroupIP 2.15] 未匹配入口 '+missing);
+  if(missing) console.log('[GroupIP 2.16] 未匹配入口 '+missing);
   const highest = [3,2,1,0,4].find(i => counts[i]) ?? 4;
   $done({
     title: '出口 ' + count + '/' + rows.length + ' · 已评 ' + (rows.length-counts[4]) + ' · ' + pad(now.getHours()) + ':' + pad(now.getMinutes()),
@@ -216,7 +216,7 @@ function locationOf(ip,data={}) {
 }
 function publicAddress(ip) {
   if (!ip || literal(ip)!==ip) return false;
-  if (ip.includes(':')) return /^[23][0-9a-f]{3}:/i.test(ip) && !/^2001:0*db8:/i.test(ip);
+  if (ip.includes(':')) return /^[23][0-9a-f]{3}:/i.test(ip) && !/^(?:2001:db8:|3fff:[0-9a-f]{0,3}:)/i.test(ip);
   const [a,b,c]=ip.split('.').map(Number);
   return a>0 && a<224 && a!==10 && a!==127 && !(a===100&&b>=64&&b<=127) &&
     !(a===169&&b===254) && !(a===172&&b>=16&&b<=31) &&
@@ -232,6 +232,7 @@ const typeLabels = new Map([
   ['hosting','机房'],['datacenter','机房'],['data center','机房'],
   ['mobile','移动网络'],['vpn','VPN'],['proxy','代理'],['tor','Tor'],['tor exit','Tor']
 ]);
+const validTypes=new Set(typeLabels.values());
 function entryLabel(ip) {
   if(!entryEnabled) return '检测已关闭';
   return entryTypes.get(ip) || (publicAddress(ip)?'待检测':'非公网地址');
@@ -254,11 +255,15 @@ async function completeEntryTypes(){
     if(!unique.has(key)) unique.set(key,new Set());
     unique.get(key).add(ip);
   }
+  // Query the address itself if the IPv6 exit has no usable classification.
+  if(v6Supplement)for(const r of rows){
+    if(ipv6Public(r.ip)&&needsKind(r)&&!unique.has(r.ip))unique.set(r.ip,new Set([r.ip]));
+  }
   if(!unique.size) return;
   const now=Date.now(), deadline=now+4100;
   let saved={};
   try { saved=JSON.parse($persistentStore.read(typeCacheKey)||'{}')||{}; } catch(_) {}
-  const valid=new Set(typeLabels.values());
+  const valid=validTypes;
   const cache=new Map((Array.isArray(saved.items)?saved.items:[]).filter(x=>
     Array.isArray(x)&&publicAddress(x[0])&&valid.has(x[1]?.label)&&x[1].until>now&&x[1].until<=now+cacheTTL));
   const services=[
@@ -280,7 +285,7 @@ async function completeEntryTypes(){
   function request(svc,ip) {
     return new Promise(resolve=>{
       try {
-        $httpClient.get({url:svc.url+encodeURIComponent(ip),timeout:2,'auto-redirect':false,'auto-cookie':false},
+        $httpClient.get({url:svc.url+(svc.url.endsWith('/')?ip:encodeURIComponent(ip)),timeout:2,'auto-redirect':false,'auto-cookie':false},
           (err,res,body)=>{
             let data;
             try{data=JSON.parse(body);}catch(_){}
@@ -361,8 +366,8 @@ async function completeCities(){
     collect(r.ip,r.place);
     if(r.entryIP)collect(r.entryIP,entryCity(r.entryIP));
   }
-  const ips=[...pending].filter(ip=>!cache.has(ip) &&
-    (!cityByIP.has(ip) || (lookupISP&&!providers.has(ip))));
+  // A cached city alone must not suppress a missing ISP lookup (or vice versa).
+  const ips=[...pending].filter(ip=>!cityByIP.has(ip) || (lookupISP&&!providers.has(ip)));
   if(!ips.length)return;
   let limited=false;
   const deadline=Date.now()+3200;
@@ -377,8 +382,8 @@ async function completeCities(){
             if(!finished&&!err&&+res?.status===200){
               const d=JSON.parse(body);
               if(d.success===true && (!d.ip||literal(d.ip)===literal(ip))){
-                const record={success:true,ip,city:chineseCity(d.city),until:now+cacheTTL,
-                  connection:{isp:providerName(d.connection?.isp)}};
+                const record={success:true,ip,city:chineseCity(d.city)||cityByIP.get(ip),until:now+cacheTTL,
+                  connection:{isp:providerName(d.connection?.isp)||providerName(d.isp)||providers.get(ip)}};
                 if(record.city||record.connection.isp){
                   cache.set(ip,record);
                   applyLookup(ip,record);
@@ -393,6 +398,88 @@ async function completeCities(){
   }),3500,null);
   if(cache.size)try{$persistentStore.write(JSON.stringify([...cache].slice(-256)),providerKey);}catch(_){}
 }
+// Only use explicit provider classifications. A negative hosting flag is not
+// sufficient evidence for residential access.
+const v6Supplement = options.includes('v6=1');
+const v6Key='GroupIP_ipv6_v1';
+function truth(v){
+  if(v===true||v===1||v==='1'||v==='true')return true;
+  if(v===false||v===0||v==='0'||v==='false')return false;
+}
+function riskKind(risk={}){
+  if(truth(risk.is_datacenter))return '机房';
+  if(truth(risk.is_mobile))return '移动网络';
+  if(truth(risk.is_tor))return 'Tor';
+  if(truth(risk.is_vpn))return 'VPN';
+  if(truth(risk.is_proxy))return '代理';
+  return '';
+}
+function ipv6Public(ip){
+  return !!ip && ip.includes(':') && publicAddress(ip);
+}
+function needsKind(row){
+  return !row.kind || row.kind==='非住宅（机房等）';
+}
+async function supplementV6(){
+  if(!v6Supplement||finished||(!entryEnabled&&!lookupISP))return;
+  const needs=new Map();
+  function add(ip,kind){
+    if(!ipv6Public(ip))return;
+    const isp=lookupISP && !providers.has(ip);
+    if(!kind&&!isp)return;
+    needs.set(ip,{kind:kind||!!needs.get(ip)?.kind,isp});
+  }
+  const valid=validTypes;
+  for(const r of rows){
+    if(r.target!=='DIRECT')add(r.entryIP,entryEnabled&&!valid.has(entryTypes.get(r.entryIP)));
+    add(r.ip,entryEnabled&&needsKind(r));
+  }
+  if(!needs.size)return;
+  const now=Date.now(),deadline=now+3200;
+  let saved={};
+  try{saved=JSON.parse($persistentStore.read(v6Key)||'{}')||{};}catch(_){}
+  const cache=new Map((Array.isArray(saved.items)?saved.items:[]).filter(x=>
+    Array.isArray(x)&&x[1]?.until>now&&x[1].until<=now+cacheTTL));
+  let pause=Number(saved.pause)||0;
+  const outcomes=new Map();
+  function count(key){outcomes.set(key,1+(outcomes.get(key)||0));}
+  function use(ip,item){
+    if(lookupISP&&item.isp)rememberProvider(ip,item);
+    if(entryEnabled&&valid.has(item.kind)&&!valid.has(entryTypes.get(ip)))entryTypes.set(ip,item.kind);
+  }
+  await bounded(pool([...needs.keys()],async ip=>{
+    const wanted=needs.get(ip);
+    const prior=cache.get(ip);
+    if(prior){
+      use(ip,prior);
+      if((!wanted.isp||providers.has(ip))&&(!wanted.kind||valid.has(entryTypes.get(ip))))return;
+    }
+    if(Date.now()<pause){count('限流');return;}
+    if(Date.now()>=deadline){count('待查');return;}
+    const reply=await bounded(new Promise(resolve=>{
+      try{
+        $httpClient.get({url:'https://api.ipquery.io/'+ip+'?format=json',timeout:3,
+          'auto-redirect':false,'auto-cookie':false},(err,res,body)=>{
+            resolve({status:+res?.status||0,body:err?'':body});
+          });
+      }catch(_){resolve(null);}
+    }),Math.min(3000,deadline-Date.now()),null);
+    if(finished)return;
+    if(reply?.status===429){pause=Date.now()+60000;count('限流');return;}
+    if(reply?.status!==200){count(reply?.status?'HTTP '+reply.status:'超时或失败');return;}
+    let d;
+    try{d=JSON.parse(reply.body);}catch(_){}
+    if(literal(d?.ip)!==ip){count('响应不匹配');return;}
+    const isp=lookupISP?providerName(d.isp?.isp||d.isp):'';
+    const kind=entryEnabled?riskKind(d.risk||{}):'';
+    const item={isp:isp||prior?.isp,kind:kind||prior?.kind,until:now+cacheTTL};
+    if(isp||kind){cache.set(ip,item);use(ip,item);}
+    count((wanted.kind&&!valid.has(entryTypes.get(ip)))||(wanted.isp&&!providers.has(ip))?'信息不全':'已补齐');
+  }),3350,null);
+  try{$persistentStore.write(JSON.stringify({items:[...cache].slice(-256),pause}),v6Key);}catch(_){}
+  if(outcomes.size)console.log('[GroupIP IPv6] '+Array.from(outcomes,([k,n])=>k+' '+n).join('，'));
+}
+
 function entryCity(ip) {
   if(!cityByIP.has(ip)) {
     const city=locationOf(ip);
@@ -481,13 +568,13 @@ function parse(body){
   try{d=JSON.parse(body);}catch(_){return {error:'非 JSON 响应'};}
   const ip=literal(d&&d.ip);
   if(!ip) return {error:'无有效 IP'};
-  const isp=providerName(d.isp)||providerName(d.connection?.isp);
+  const isp=providerName(d.isp?.isp || d.isp)||providerName(d.connection?.isp);
   if(isp) rememberProvider(ip,{isp});
   const n=d.fraudScore;
   const score=(typeof n==='number'||(typeof n==='string'&&/^\d+(\.\d+)?$/.test(n)))&&+n>=0&&+n<=100?+n:null;
   return {ip,score,place:locationOf(ip,d),
-    kind:d.isResidential===true?'住宅':d.isHosting===true||d.isDatacenter===true||d.isDataCenter===true?'机房':d.isResidential===false?'非住宅（机房等）':'',
-    origin:d.isBroadcast===true?'广播':d.isBroadcast===false?'原生':''};
+    kind:truth(d.isResidential)===true?'住宅':truth(d.isHosting)||truth(d.isDatacenter)||truth(d.isDataCenter)?'机房':truth(d.isResidential)===false?'非住宅（机房等）':'',
+    origin:truth(d.isBroadcast)===true?'广播':truth(d.isBroadcast)===false?'原生':''};
 }
 function probe(policy,url){
   return new Promise(resolve=>{
@@ -579,6 +666,13 @@ async function main(){
     closed = true;
     await enrich().catch(()=>{});
     await Promise.all([completeCities().catch(()=>{}),completeEntryTypes().catch(()=>{})]);
+    await supplementV6().catch(()=>{});
+    if(v6Supplement && entryEnabled)for(const r of rows){
+      if(!ipv6Public(r.ip)||!needsKind(r))continue;
+      const kind=entryTypes.get(r.ip);
+      if(kind && validTypes.has(kind) &&
+        !(r.kind && kind.startsWith('住宅')))r.kind=kind;
+    }
     end();
   }
 }
