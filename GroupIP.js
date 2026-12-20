@@ -1,4 +1,4 @@
-// GroupIP 2.14.0 | Surge iOS | No routing changes. Only GET requests.
+// GroupIP 2.15.0 | Surge iOS | No routing changes. Only GET requests.
 // Set false to skip known direct routes. Dynamic groups may still use DIRECT.
 const includeDirect = true;
 const parallel = 4;
@@ -95,12 +95,6 @@ function renderRow(r) {
   }
   return lines.join('\n');
 }
-function displayRows(list) {
-  const rank = r => bandOf(r.score) === 4 ? Infinity : r.score;
-  return list.map((row,i)=>({row,i,rank:rank(row)}))
-    .sort((a,b)=>a.rank-b.rank || a.i-b.i)
-    .map(item=>renderRow(item.row));
-}
 function end(message) {
   if (finished) return;
   finished = true;
@@ -114,13 +108,13 @@ function end(message) {
   if (message) lines.push(message);
   const waiting = queue.filter(j => !j.url).length;
   if (waiting) lines.push('待测 '+waiting+' 条');
-  if (rows.length) lines.push((lines.length?'\n':'')+displayRows(rows).join('\n\n'));
+  if (rows.length) lines.push((lines.length?'\n':'')+rows.map(renderRow).join('\n\n'));
   const pending = queue.find(job => !job.ready);
   if (queue.length) {
     try { $persistentStore.write(String(pending ? pending.index : 0), cursorKey); } catch (_) {}
   }
   const missing=queue.filter(r=>r.url && r.target!=='DIRECT'&&!r.entryIP).length;
-  if(missing) console.log('[GroupIP 2.14] 未匹配入口 '+missing);
+  if(missing) console.log('[GroupIP 2.15] 未匹配入口 '+missing);
   const highest = [3,2,1,0,4].find(i => counts[i]) ?? 4;
   $done({
     title: '出口 ' + count + '/' + rows.length + ' · 已评 ' + (rows.length-counts[4]) + ' · ' + pad(now.getHours()) + ':' + pad(now.getMinutes()),
@@ -150,14 +144,45 @@ function local(path){
     try{$httpAPI('GET',path,{},d=>resolve(d||{}));}catch(_){resolve({});}
   });
 }
+// A port is valid after an IPv6 literal only when the address is bracketed.
 function literal(value){
-  const s=clean(value).replace(/^\[([^\]]+)\](?::\d+)?$/,'$1').replace(/^(\d+\.\d+\.\d+\.\d+):\d+$/,'$1');
-  if(/^\d{1,3}(\.\d{1,3}){3}$/.test(s)&&s.split('.').every(x=>+x<256))return s;
-  if (/^::ffff:/i.test(s) && s.includes('.')) return literal(s.slice(7));
-  if (/^:(?!:)|(?:^|[^:]):$/.test(s)) return '';
-  if(!/^[a-f\d:]+$/i.test(s)||!s.includes(':')||/:::/.test(s))return '';
-  const halves=s.split('::'),fields=s.split(':').filter(Boolean);
-  return fields.every(x=>x.length<=4)&&((halves.length===1&&fields.length===8)||(halves.length===2&&fields.length<8))?s:'';
+  let s=clean(value).toLowerCase();
+  const socket=s.match(/^\[([^\]]+)\](?::(\d+))?$/)||s.match(/^(\d+(?:\.\d+){3}):(\d+)$/);
+  if(socket){
+    if(+socket[2]>65535)return '';
+    s=socket[1];
+  }
+  if(!s.includes(':'))return /^(?:\d{1,3}\.){3}\d{1,3}$/.test(s)&&
+    s.split('.').every(x=>+x<256&&String(+x)===x)?s:'';
+  s=s.replace(/%[a-z0-9_.-]+$/,'');
+  if(s.includes('.')){
+    const pos=s.lastIndexOf(':')+1;
+    const v4=literal(s.slice(pos));
+    if(!v4)return '';
+    const [a,b,c,d]=v4.split('.').map(Number);
+    s=s.slice(0,pos)+(a*256+b).toString(16)+':'+(c*256+d).toString(16);
+  }
+  const halves=s.split('::');
+  if(halves.length>2)return '';
+  const fields=part=>part?part.split(':'):[];
+  const left=fields(halves[0]),right=fields(halves[1]);
+  const gaps=8-left.length-right.length;
+  if(halves.length===1?gaps!==0:gaps<1)return '';
+  const parts=[...left,...Array(gaps).fill('0'),...right];
+  if(!parts.every(x=>/^[a-f0-9]{1,4}$/.test(x)))return '';
+  const words=parts.map(x=>parseInt(x,16));
+  if(words.slice(0,5).every(x=>x===0)&&words[5]===65535){
+    return [words[6]>>8,words[6]&255,words[7]>>8,words[7]&255].join('.');
+  }
+  let start=-1,len=1;
+  for(let i=0;i<8;){
+    if(words[i]){i++;continue;}
+    const j=i;
+    while(i<8&&!words[i])i++;
+    if(i-j>len){start=j;len=i-j;}
+  }
+  const hex=words.map(x=>x.toString(16));
+  return start<0?hex.join(':'):hex.slice(0,start).join(':')+'::'+hex.slice(start+len).join(':');
 }
 // Set false to disable all third-party city enrichment.
 const onlineCities = true;
@@ -211,16 +236,9 @@ function entryLabel(ip) {
   if(!entryEnabled) return '检测已关闭';
   return entryTypes.get(ip) || (publicAddress(ip)?'待检测':'非公网地址');
 }
-function canonical(ip) {
-  const s=literal(ip).toLowerCase();
-  if(!s.includes(':')) return s;
-  const [l,r='']=s.split('::');
-  const a=l?l.split(':'):[], b=r?r.split(':'):[];
-  return [...a,...Array(8-a.length-b.length).fill('0'),...b].map(v=>parseInt(v,16).toString(16)).join(':');
-}
 function classifyEntry(ip,data) {
-  const expected=canonical(ip);
-  if(!data || !expected || canonical(data.ip||data.address)!==expected) return '';
+  const expected=literal(ip);
+  if(!data || !expected || literal(data.ip||data.address)!==expected) return '';
   const raw=data.connection_type || data.connectionType || data.connection?.type ||
     data.reputation?.connection_type || data.type || data.connection;
   return typeLabels.get(clean(raw).toLowerCase().replace(/[_-]/g,' '))||'';
@@ -232,7 +250,7 @@ async function completeEntryTypes(){
     if(row.target==='DIRECT') continue;
     const ip=row.entryIP;
     if(!publicAddress(ip)) continue;
-    const key=canonical(ip);
+    const key=literal(ip);
     if(!unique.has(key)) unique.set(key,new Set());
     unique.get(key).add(ip);
   }
@@ -319,7 +337,7 @@ function preferredProvider(ip){
   return providers.get(ip)||'未获取';
 }
 function applyLookup(ip,d){
-  if(!d || d.success!==true || (d.ip && canonical(d.ip)!==canonical(ip))) return;
+  if(!d || d.success!==true || (d.ip && literal(d.ip)!==literal(ip))) return;
   if(!cityByIP.has(ip) && chineseCity(d.city)) cityByIP.set(ip,locationOf(ip,d));
   if(d.connection) rememberProvider(ip,d.connection);
 }
@@ -358,7 +376,7 @@ async function completeCities(){
           try {
             if(!finished&&!err&&+res?.status===200){
               const d=JSON.parse(body);
-              if(d.success===true && (!d.ip||canonical(d.ip)===canonical(ip))){
+              if(d.success===true && (!d.ip||literal(d.ip)===literal(ip))){
                 const record={success:true,ip,city:chineseCity(d.city),until:now+cacheTTL,
                   connection:{isp:providerName(d.connection?.isp)}};
                 if(record.city||record.connection.isp){
@@ -448,9 +466,13 @@ async function enrich() {
       row.target='DIRECT';
       continue;
     }
-    const raw=clean(rec.finalPolicy||rec.policyName||rec.policy);
-    const selected=byIdentifier.get(raw)||raw;
-    if(row.dynamic&&external.has(selected)) row.target=selected;
+    if(row.dynamic){
+      for(const value of [rec.finalPolicy,rec.policyName,rec.policy]){
+        const raw=clean(value);
+        const selected=byIdentifier.get(raw)||raw;
+        if(external.has(selected)){row.target=selected;break;}
+      }
+    }
     row.entryIP=rec.remoteAddress;
   }
 }
@@ -494,12 +516,40 @@ async function worker() {
     Object.assign(row,result,{ready:true});
   }
 }
+// Only section keys are needed. Never retain, log or fetch the values.
+function sectionNames(content){
+  const lines=Array.isArray(content)?content:typeof content==='string'?content.split(/\r?\n/):[];
+  const order=new Set();
+  for(const line of lines){
+    if(typeof line!=='string'||/^\s*[#;]/.test(line))continue;
+    const key=line.match(/^\s*(?:"([^"]+)"|([^=]+?))\s*=/);
+    const name=key&&clean(key[1]||key[2]);
+    if(name)order.add(name);
+  }
+
+  return order;
+}
+async function completeSelections(all,decisions,groups){
+  const noGroupData=!Object.keys(groups).length;
+  const missing=[...all].filter(g=>!clean(decisions[g])&&(noGroupData||own(groups,g)));
+  const found=new Map();
+  await bounded(pool(missing,async g=>{
+    const data=await bounded(local('/v1/policy_groups/select?group_name='+encodeURIComponent(g)),450,{});
+    const selected=clean(data.policy);
+    if(selected && selected!==g)found.set(g,selected);
+  }),1200,null);
+  return Object.assign(Object.create(null),decisions,Object.fromEntries(found));
+}
 async function main(){
-  const names=await listGroups();
+  const [names,configured]=await Promise.all([
+    listGroups(),bounded(local('/v1/profiles/section?name=Proxy%20Group').then(d=>sectionNames(d.content)),900,[])
+  ]);
   let decisions={},groups={};
   try{const details=$surge.selectGroupDetails();decisions=details.decisions||{};groups=details.groups||{};}catch(_){}
   partial=!names.length;
-  const all=new Set([...names,...Object.keys(groups),...Object.keys(decisions)]);
+  const available=new Set([...names,...Object.keys(groups),...Object.keys(decisions)]);
+  const all=new Set([...Array.from(configured).filter(name=>available.has(name)),...available]);
+  decisions=await completeSelections(all,decisions,groups);
   if(!all.size)return end('未读到策略组，请确认配置含策略组且脚本有权读取。');
   for(const group of all){
     let target=group;
@@ -509,11 +559,12 @@ async function main(){
       seen.add(target);
       target=decisions[target];
     }
+    const cycle=seen.has(target);
     if(byIdentifier.has(target)) target=byIdentifier.get(target);
     if(/^POLICY::/.test(target)) target=group;
     const row={group,target,dynamic:all.has(target)};
     rows.push(row);
-    if(seen.has(target)){row.error='循环引用';continue;}
+    if(cycle){row.error='循环引用';continue;}
     if(/^(REJECT(?:-.*)?|DROP)$/i.test(target)){row.error='拒绝策略';continue;}
     if(!includeDirect&&/^DIRECT$/i.test(target)){row.error='已跳过直连';continue;}
     // Resolve each group through its own request, including nested groups.

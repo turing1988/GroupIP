@@ -2,7 +2,7 @@
 #!desc=显示各策略组的入口与落地 IP、位置、属性、运营商及落地纯净度。
 #!category=网络检测
 #!author=turing1988
-#!version=2.14.0
+#!version=2.15.0
 #!arguments=entry:1,isp:1
 #!arguments-desc=entry=1 允许向 Cotoax 和 ipaddress.you 查询公网入口属性。isp=1 允许向 ipwho.is 补查公网 IP 的运营商。0 为关闭。
 

@@ -1,6 +1,6 @@
 # GroupIP
 
-Surge 策略组面板，按纯净度从高到低显示入口和落地 IP、城市、属性及运营商名称（网络）。
+Surge 策略组面板，按策略组配置顺序显示入口和落地 IP、城市、属性及运营商名称（网络）。
 
 ## 在 iPhone 上安装
 
@@ -15,6 +15,8 @@ surge:///install-module?url=https%3A%2F%2Fraw.githubusercontent.com%2Fturing1988
 也可在 Surge 中通过 [模块地址](https://raw.githubusercontent.com/turing1988/GroupIP/main/GroupIP.sgmodule) 安装。升级时请同时更新模块和脚本。
 
 ## 面板
+
+按本地 `[Proxy Group]` 组名顺序显示，未列出的组按 Surge 返回顺序追加。支持 IPv4 和 IPv6。
 
 首行是 IPPure 风险分，越低越好。🟢 0–19　🟡 20–39　🟠 40–69　🔴 70–100　⚪ 未评分
 

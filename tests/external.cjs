@@ -149,10 +149,43 @@ async function captureTests(){
  assert(!/192\.0\.2\.99|198\.18\.0\.8|gip=/.test(result+log.join('')));
  assert(result.includes('Fake→D\n入口: 未取得'));
  assert(!/\[(推|配|候选)\]/.test(result));
- assert(paths.every(p=>['/v1/policies?include_external=true','/v1/requests/active','/v1/requests/recent'].includes(p)));
+ assert(paths.every(p=>['/v1/profiles/section?name=Proxy%20Group','/v1/policies?include_external=true','/v1/requests/active','/v1/requests/recent'].includes(p)));
  assert.equal(requests.length,5);
  assert(requests.every(u=>u.startsWith('https://my.ippure.com/v1/info?gip=')));
- assert(!/policy-path|dns\.google|profiles\/section|subscription=|\/v1\/dns/.test(src));
+ assert(!/policy-path|dns\.google|subscription=|\/v1\/dns/.test(src));
  console.log('Live and recent checks passed');
 }
 captureTests().catch(e=>{console.error(e);process.exitCode=1});
+
+async function orderAndIPv6(){
+ const records=[],calls=[],logs=[];
+ let panel;
+ const ctx={$argument:'entry=0&isp=0',setTimeout:()=>{},console:{log:x=>logs.push(x)},
+  $persistentStore:{read:k=>k.includes('cursor')?'1':null,write:()=>{}},
+  $surge:{selectGroupDetails:()=>({decisions:{A:'fast'},groups:{Z:['slow'],A:['fast']}})},
+  $httpAPI:(m,p,b,cb)=>{
+   if(p.includes('/profiles/section'))return cb({content:['# A = ignored','"Z" = select, policy-path=https://sub.invalid/SECRET','B = url-test, node','A = select, fast']});
+   if(p.includes('/policies?'))return cb({'policy-groups':['A','B','Z'],'external-policies':[{name:'slow',group:'Z',identifier:'POLICY::1'},{name:'node',group:'B',identifier:'POLICY::2'}]});
+   if(p.endsWith('group_name=Z'))return cb({policy:'POLICY::1'});
+   if(p.endsWith('/recent'))return cb({requests:records});
+   cb({});
+  },
+  $httpClient:{get:(o,cb)=>{
+   calls.push(o.url);
+   records.push({URL:o.url,remoteAddress:'[2001:0DB8:0:0:0:0:0:ABCD]:443 (TCP)',finalPolicy:o.policy,policyName:'POLICY::2'});
+   const reply=()=>cb(null,{status:200},JSON.stringify({ip:'2001:db8:0:1::443',fraudScore:{A:1,B:null,Z:91}[o.policy]}));
+   if(o.policy==='Z')setImmediate(reply);else reply();
+  }},$done:r=>{panel=r.content}};
+ vm.runInNewContext(src,ctx);
+ for(let i=0;i<10&&!panel;i++)await new Promise(setImmediate);
+ assert.deepEqual(panel.split('\n').filter(x=>x.includes('→')),['🔴 91 Z→slow','⚪ 未评分 B→node','🟢 1 A→fast']);
+ assert(panel.includes('入口: 2001:db8::abcd\n')&&panel.includes('落地: 2001:db8:0:1::443\n'));
+ assert(!/SECRET|sub\.invalid/.test(panel+calls.join()+logs.join()));
+ assert.equal(ctx.literal('::ffff:c000:0201'),'192.0.2.1');
+ assert.equal(ctx.literal('[::ffff:192.0.2.1]:8443'),'192.0.2.1');
+ assert.equal(ctx.literal('2001:db8::443'),'2001:db8::443');
+ assert.equal(ctx.literal('[fe80::1%en0]:443'),'fe80::1');
+ for(const v of ['2001::0::1','::1:2:3:4:5:6:7:8','[2001:db8::1]:99999','1:2:3:4:5:6:7'])assert(!ctx.literal(v));
+ console.log('Configuration order, node name and IPv6 checks passed');
+}
+orderAndIPv6().catch(e=>{console.error(e);process.exitCode=1});
