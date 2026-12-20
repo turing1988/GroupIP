@@ -12,7 +12,7 @@ const src=fs.readFileSync('GroupIP.js','utf8');
  assert.equal(context.position('192.0.2.3','新加坡'),'新加坡');
  const row={group:'USA',target:'LA',score:6,ip:'192.0.2.1',kind:'住宅',origin:'原生',entryIP:'192.0.2.2'};
  const lines=context.renderRow(row).split('\n');
- assert.equal(lines[0],'🟢 6\u2007\u2007 USA·LA');
+ assert.equal(lines[0],'🟢 6\u2007 USA·LA');
  assert.equal(lines.length,10); assert.equal(lines[5],'');
  assert.deepEqual(lines.slice(1).filter(Boolean).map(line=>line.split(': ')[0]),
    ['入口','位置','属性','网络','落地','位置','属性','网络']);
@@ -24,10 +24,12 @@ const src=fs.readFileSync('GroupIP.js','utf8');
    assert.equal(merged[1],'直连: '+ip);
    assert.equal(merged[3],'属性: 住宅·原生');
  }
- assert(context.renderRow({...row,entryIP:''}).startsWith('🟢 6\u2007\u2007 USA·LA\n落地: 192.0.2.1\n'));
- assert.equal(context.quality(null),'⚪ ?\u2007\u2007\u200a');
- assert.equal(context.quality(0),'🟢 0\u2007\u2007');
- assert.equal(context.quality(100),'🔴 100');
+ assert(context.renderRow({...row,entryIP:''}).startsWith('🟢 6\u2007 USA·LA\n落地: 192.0.2.1\n'));
+ assert.equal(context.quality(null),'⚪ ?\u2007\u200a');
+ assert.equal(context.quality(0),'🟢 0\u2007');
+ for(let n=0;n<=100;n++)assert.equal(context.quality(n).split(' ')[1].trim(),String(Math.min(n,99)));
+ assert.equal(context.quality(19.99),'🟢 19');
+ assert.equal(context.quality(100),'🔴 99');
 }
 
 {
@@ -97,7 +99,7 @@ entryTests().catch(e=>{console.error(e);process.exitCode=1});
  const group='非常长的自动选择策略组香港01',target='洛杉矶美国高速解锁节点专用线路07',ip='2606:4700:4700:abcd:1234:5678:9abc:ffff';
  const row={group,target,ip,score:0,network:'运营商 Example International Telecommunication Network, Inc. AS64500'};
  const panel=c.renderRow(row);
- assert(panel.startsWith('🟢 0\u2007\u2007 '));
+ assert(panel.startsWith('🟢 0\u2007 '));
  assert(panel.includes('…')&&panel.includes('07')&&panel.includes(ip));
  assert(!panel.includes('AS64500')&&!panel.includes('Inc.'));
  assert.equal(c.organization('运营商 AS64500'),'AS64500');
@@ -206,7 +208,7 @@ async function orderAndIPv6(){
  vm.runInNewContext(src,ctx);
  for(let i=0;i<10&&!panel;i++)await new Promise(setImmediate);
  assert(panel.startsWith('纯净度 🟢 1 🔴 1 ⚪ ? 1\n\n'));
- assert.deepEqual(panel.split('\n').filter(x=>/^[🔴⚪🟢]/u.test(x)),['🔴 91\u2007 Z·slow','⚪ ?\u2007\u2007\u200a B·node','🟢 1\u2007\u2007 A·fast']);
+ assert.deepEqual(panel.split('\n').filter(x=>/^[🔴⚪🟢]/u.test(x)),['🔴 91 Z·slow','⚪ ?\u2007\u200a B·node','🟢 1\u2007 A·fast']);
  assert(panel.includes('入口: 2001:db8::abcd\n')&&panel.includes('落地: 2001:db8:0:1::443\n'));
  assert(!/SECRET|sub\.invalid/.test(panel+calls.join()+logs.join()));
  assert.equal(ctx.literal('::ffff:c000:0201'),'192.0.2.1');
@@ -258,11 +260,11 @@ async function ipv6EnrichmentTests(){
   const full=await run(opt,'offline');
   assert(full.output.includes('属性: 移动网络\n网络: Entry ISP'));
   assert(full.output.includes('属性: 机房·原生\n网络: Exit ISP'));
-  assert(full.output.startsWith('纯净度 🟡 2\n\n🟡 31\u2007 Z·one'));
+  assert(full.output.startsWith('纯净度 🟡 2\n\n🟡 31 Z·one'));
   assert.equal(full.calls.filter(x=>x.includes('ipquery.io')).length,2);
   assert.equal(full.calls.length,4);
   assert(full.output.includes('位置: 美国·旧金山')&&full.output.includes('位置: 日本·东京'));
-  assert((await run(opt,'zero')).output.startsWith('纯净度 🟢 2\n\n🟢 0\u2007\u2007 Z·one·Q'));
+  assert((await run(opt,'zero')).output.startsWith('纯净度 🟢 2\n\n🟢 0\u2007 Z·one·Q'));
   const partial=await run(opt,'partial');
   assert(partial.calls.slice(2,4).every(url=>url.includes('ipquery.io')));
   assert(partial.output.includes('属性: 住宅\n网络: Recovered ISP'));
@@ -283,7 +285,7 @@ async function timeoutTests(){
   for(const err of ['timeout','ERR_CONNECTION_TIMED_OUT','连接超时',{code:-1001},{message:'The request timed out.'}]){
     c.$httpClient={get:(o,cb)=>cb(err)};
     const result=await c.probe('UK','test');
-    assert.equal(c.renderRow({...result,group:'UK',target:'London'}),'⚪ -\u2007\u2007\u2009 UK·London\n落地: 超时');
+    assert.equal(c.renderRow({...result,group:'UK',target:'London'}),'⚪ -\u2007\u2009 UK·London\n落地: 超时');
   }
   c.$httpClient={get:(o,cb)=>cb('connection refused')};
   assert.equal((await c.probe('UK','test')).error,'连接失败');
@@ -356,36 +358,79 @@ async function cacheTests(){
 Promise.all([parallelTests(),cacheTests()]).catch(e=>{console.error(e);process.exitCode=1});
 
 async function refreshTests(){
-  let now=1000,requests=0,localCalls=0;
+  let now=120000,requests=0,localCalls=0,blocked=false,empty=false,finish;
   const store=new Map();
   class Clock extends Date {static now(){return now;}}
   async function run(argument,trigger='auto-interval'){
-    let output;
+    let output,done=0;
     const ctx={Date:Clock,$trigger:trigger,$argument:argument,setTimeout:()=>{},
       $persistentStore:{read:k=>store.get(k),write:(v,k)=>store.set(k,v)},
-      $surge:{selectGroupDetails:()=>({decisions:{G:'DIRECT'}})},
-      $httpAPI:(m,p,b,cb)=>{localCalls++;cb(p.includes('policies?')?{'policy-groups':['G']}:{});},
-      $httpClient:{get:(o,cb)=>{requests++;cb(null,{status:200},'{"ip":"192.0.2.1","fraudScore":0}');}},
-      $done:o=>output=o};
+      $surge:{selectGroupDetails:()=>({decisions:empty?{}:{G:'DIRECT'}})},
+      $httpAPI:(m,p,b,cb)=>{localCalls++;cb(!empty&&p.includes('policies?')?{'policy-groups':['G']}:{});},
+      $httpClient:{get:(o,cb)=>{
+        requests++;
+        finish=()=>cb(null,{status:200},JSON.stringify({ip:'192.0.2.1',fraudScore:requests}));
+        if(!blocked)finish();
+      }},
+      $done:o=>{done++;output=o}};
+    if(trigger==='cron')ctx.$cronexp='*/15 * * * *';
     vm.runInNewContext(src,ctx);
     await new Promise(setImmediate);
-    assert(output);
-    return output.content;
+    if(!blocked)assert.equal(done,1);
+    if(trigger==='cron'||argument.includes('mode=cron'))assert.equal(output,undefined);
+    else assert(output?.title);
+    return output?.content;
   }
-  for(const opt of ['','refresh=0','refresh=1','refresh=1.5','refresh=-2','refresh=bad'])await run(opt);
+  for(const opt of ['','refresh=0','refresh=1','refresh=1.5','refresh=-2','refresh=bad']){
+    await run(opt);await run(opt,'cron');
+  }
   assert.equal(requests,0);assert.equal(localCalls,0);
-  const content=await run('refresh=0','button');
+  const first=await run('refresh=0','button');
   assert.equal(requests,1);
   now+=119999;
-  assert.equal(await run('refresh=2'),content);
-  assert.equal(requests,1);
+  await run('refresh=2','cron');assert.equal(requests,1);
   now++;
-  await run('refresh=2');assert.equal(requests,2);
-  await run('refresh=2','button');assert.equal(requests,3);
+  await run('refresh=2','cron');assert.equal(requests,2);
+  const cached=await run('refresh=2');
+  assert.notEqual(cached,first);assert(cached.includes('🟢 2'));
   now+=86400000;
-  await run('refresh=0');assert.equal(requests,3);
-  store.clear();
-  await run('refresh=15');assert.equal(requests,4);
-  console.log('Refresh interval checks passed');
+  assert.equal(await run('refresh=15'),cached);
+  await run('refresh=0','cron');assert.equal(requests,2);
+  blocked=true;
+  await run('mode=cron&refresh=15','timer');
+  assert.equal(await run('refresh=15','button'),cached);
+  await run('refresh=15','cron');assert.equal(requests,3);
+  blocked=false;finish();await new Promise(setImmediate);
+  assert((await run('refresh=15')).includes('🟢 3'));
+  await run('refresh=15','button');assert.equal(requests,4);
+  now+=900000;
+  await run('refresh=15','cron');assert.equal(requests,5);
+  const good=await run('refresh=15');
+  empty=true;now+=900000;
+  await run('refresh=15','cron');
+  assert.equal(await run('refresh=15'),good);
+  assert.equal(requests,5);
+  console.log('Cron, manual, cache and overlap checks passed');
 }
 refreshTests().catch(e=>{console.error(e);process.exitCode=1});
+
+// Verify each parameter expansion has exactly one matching schedule or none.
+{
+ const mod=fs.readFileSync('GroupIP.sgmodule','utf8');
+ const defaults=Object.fromEntries(mod.match(/^#!arguments=(.+)$/m)[1].split(',').map(p=>p.split(':')));
+ assert.equal(defaults.refresh,'0');assert.equal(defaults.wake,'false');
+ for(const refresh of ['0','1','bad','-2','1.5',...Array.from({length:1440},(_,i)=>String(i+2))]){
+   const expanded=mod.replace(/\{\{\{(\w+)\}\}\}/g,(_,key)=>({...defaults,refresh})[key]);
+   const timers=expanded.split('\n').filter(l=>l.includes('type=cron')).filter(l=>{
+     const [,value,op,test]=l.match(/^#!REQUIREMENT "'([^']+)'(==| MATCHES )'([^']+)'"/);
+     return op==='=='?value===test:new RegExp(test).test(value);
+   });
+   assert.equal(timers.length,+refresh>=2?1:0,refresh);
+   for(const line of timers){
+     assert(line.includes('wake-system=false')&&line.includes('mode=cron&'));
+     assert(line.includes('&refresh='+refresh+'"'));
+     if(refresh==='15')assert(line.includes('cronexp="*/15 * * * *"'));
+   }
+ }
+ console.log('Module timer expansion checks passed');
+}

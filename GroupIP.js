@@ -1,4 +1,4 @@
-// GroupIP 2.21.0 | Surge iOS | No routing changes. Only GET requests.
+// GroupIP 2.22.0 | Surge iOS | No routing changes. Only GET requests.
 // Set false to skip known direct routes. Dynamic groups may still use DIRECT.
 const includeDirect = true;
 const lookupParallel = 4;
@@ -16,18 +16,51 @@ const scriptTimeout=60;
 const refreshMinutes=integerOption('refresh');
 const autoMs=Number.isSafeInteger(refreshMinutes*60000)&&refreshMinutes*60>scriptTimeout
   ?refreshMinutes*60000:0;
-const panelKey='GroupIP_lastPanel_v1';
-const isPanel=typeof $trigger!=='undefined'&&($trigger==='button'||$trigger==='auto-interval');
-function previousPanel(){
-  if(!isPanel||$trigger!=='auto-interval')return null;
-  let last;
-  try{last=JSON.parse($persistentStore.read(panelKey)||'null');}catch(_){}
-  const age=Date.now()-last?.time;
-  if(autoMs&&(!Number.isFinite(age)||age<0||age>=autoMs))return null;
-  if(last?.panel?.title&&typeof last.panel.content==='string')return last.panel;
-  return {title:'策略组入口与落地',content:'点按刷新 · 直连组也会访问 IPPure',icon:'network'};
-}
+const panelKey='GroupIP_lastPanel_v1',lockKey='GroupIP_running_v1';
+const isCron=typeof $cronexp!=='undefined'||options.includes('mode=cron');
+const trigger=typeof $trigger==='string'?$trigger:'';
+const isPanel=!isCron&&(trigger==='button'||trigger==='auto-interval'||
+  (typeof $input!=='undefined'&&$input?.purpose==='panel'));
 const started=Date.now();
+const owner=started+'-'+Math.random();
+function stored(key){
+  try{return JSON.parse($persistentStore.read(key)||'null');}catch(_){return null;}
+}
+function save(key,value){
+  try{return $persistentStore.write(JSON.stringify(value),key)!==false;}catch(_){return false;}
+}
+function cachedPanel(last){
+  return last?.panel?.title&&typeof last.panel.content==='string'?last.panel:
+    {title:'策略组入口与落地',content:'点按刷新 · 直连组也会访问 IPPure',icon:'network'};
+}
+function cronDue(last){
+  if(!autoMs)return false;
+  const prior=last?.started??last?.time;
+  if(!Number.isFinite(prior)||started<prior)return true;
+  // Compare scheduled minutes to tolerate small differences in iOS wake-up time.
+  return started-prior>scriptTimeout*1000 &&
+    Math.floor(started/60000)-Math.floor(prior/60000)>=refreshMinutes;
+}
+function release(){
+  if(stored(lockKey)?.owner===owner)save(lockKey,null);
+}
+function startRun(){
+  if(isCron&&!autoMs){$done();return;}
+  if(isPanel||isCron){
+    const last=stored(panelKey);
+    if(isPanel&&trigger==='auto-interval')return $done(cachedPanel(last));
+    if(isCron&&!cronDue(last))return $done();
+    const lock=stored(lockKey);
+    if(lock?.until>started&&lock.until<=started+scriptTimeout*1000){
+      if(isCron)return $done();
+      return $done(cachedPanel(last));
+    }
+    const acquired=save(lockKey,{owner,until:started+scriptTimeout*1000});
+    if(isCron&&(!acquired||stored(lockKey)?.owner!==owner))return $done();
+  }
+  setTimeout(()=>end('本轮超时，刷新续测'),(scriptTimeout-4)*1000);
+  main().catch(()=>end('读取策略或处理结果失败，请重新刷新。'));
+}
 const stopStarting = started + 27000; // reserve time for the last probes and enrichment
 let closed = false;
 const cursorKey = 'GroupIP_cursor_v1';
@@ -48,11 +81,11 @@ function bandOf(score) {
   return bands.findIndex(b => score < b[0]);
 }
 // Figure spaces follow digit width. Narrow spaces compensate for punctuation.
-function quality(score, timedOut=false, width=3) {
+function quality(score, timedOut=false) {
   const level=bandOf(score);
-  const mark=timedOut?'-':level===4?'?':String(score);
+  const mark=timedOut?'-':level===4?'?':String(Math.min(99,Math.floor(score)));
   const extra=mark==='-'?'\u2009':mark==='?'?'\u200a':'';
-  return bands[level][1]+' '+mark.padEnd(width,'\u2007')+extra;
+  return bands[level][1]+' '+mark.padEnd(2,'\u2007')+extra;
 }
 // Display only. Preserve the ends of long names so node numbers remain visible.
 function compact(text, budget) {
@@ -102,7 +135,7 @@ function addressLines(side, address, location, attributes, provider) {
 function isTimeout(r) {
   return !r.ip && (r.error==='超时'||(!r.error&&!r.deferred));
 }
-function renderRow(r,width=3) {
+function renderRow(r) {
   const direct = r.target === 'DIRECT';
   const label = name => clean(clean(name).replace(/[\u{1F1E6}-\u{1F1FF}]+/gu,'')) || '未命名';
   const group=label(r.group), target=label(r.target);
@@ -112,7 +145,7 @@ function renderRow(r,width=3) {
   const kind=r.kind || (same && validTypes.has(entryTypes.get(ip)) && entryTypes.get(ip));
   const attributes = [kind||'类型未知',r.origin].filter(Boolean).join(' · ');
   const timedOut=isTimeout(r);
-  const score=quality(r.score,timedOut,width);
+  const score=quality(r.score,timedOut);
   const lines = [score+' '+route+(r.queryScore?'·Q':'')];
   if(!same && (ip || direct)){
     if(ip) lines.push(...addressLines('入口',ip,entryCity(ip),entryLabel(ip),preferredProvider(ip)));
@@ -132,13 +165,12 @@ function end(message) {
   for (const row of queue) if (!row.url) row.deferred = true;
   const now = new Date();
   const counts = bands.map(() => 0);
-  let count=0, timeouts=0, width=3;
+  let count=0, timeouts=0;
   for (const r of rows) {
     if (r.ip) {
       count++;
       const level=bandOf(r.score);
       counts[level]++;
-      if(level!==4)width=Math.max(width,String(r.score).length);
     }
     else if (isTimeout(r)) timeouts++;
   }
@@ -151,22 +183,25 @@ function end(message) {
   if (message) lines.push(message);
   const waiting = queue.filter(j => !j.url).length;
   if (waiting) lines.push('待测 '+waiting+' 条');
-  if (rows.length) lines.push((lines.length?'\n':'')+rows.map(r=>renderRow(r,width)).join('\n\n'));
+  if (rows.length) lines.push((lines.length?'\n':'')+rows.map(renderRow).join('\n\n'));
   const pending = queue.find(job => !job.ready);
   if (queue.length) {
     try { $persistentStore.write(String(pending ? pending.index : 0), cursorKey); } catch (_) {}
   }
   const missing=queue.filter(r=>r.url && r.target!=='DIRECT'&&!r.entryIP).length;
-  if(missing) console.log('[GroupIP 2.21.0] 未匹配入口 '+missing);
+  if(missing) console.log('[GroupIP 2.22.0] 未匹配入口 '+missing);
   const highest = [3,2,1,0,4].find(i => counts[i]) ?? 4;
   const panel={
     title: '出口 ' + count + '/' + rows.length + ' · 已评 ' + (count-counts[4]) + ' · ' + pad(now.getHours()) + ':' + pad(now.getMinutes()),
     content: lines.join('\n'), icon: 'network', 'icon-color': bands[highest][3]
   };
-  if(isPanel){
-    try{$persistentStore.write(JSON.stringify({time:Date.now(),panel}),panelKey);}catch(_){}
+  if(isPanel||isCron){
+    // A failed background read must not erase a previous usable panel.
+    if(!isCron||rows.length)save(panelKey,{started,time:Date.now(),panel});
+    release();
   }
-  $done(panel);
+  if(isCron)$done();
+  else $done(panel);
 }
 // External identifiers are only used to display the selected node name.
 const byIdentifier=new Map(), external=new Set();
@@ -744,9 +779,4 @@ async function main(){
   }
 }
 // Panel entry point
-const previous=previousPanel();
-if(previous)$done(previous);
-else{
-  setTimeout(()=>end('本轮超时，刷新续测'),(scriptTimeout-4)*1000);
-  main().catch(()=>end('读取策略或处理结果失败，请重新刷新。'));
-}
+startRun();
