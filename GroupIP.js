@@ -1,4 +1,4 @@
-// GroupIP 2.19.0 | Surge iOS | No routing changes. Only GET requests.
+// GroupIP 2.19.1 | Surge iOS | No routing changes. Only GET requests.
 // Set false to skip known direct routes. Dynamic groups may still use DIRECT.
 const includeDirect = true;
 const parallel = 4;
@@ -83,9 +83,9 @@ function renderRow(r) {
   const kind=r.kind || (same && validTypes.has(entryTypes.get(ip)) && entryTypes.get(ip));
   const attributes = [kind||'类型未知',r.origin].filter(Boolean).join(' · ');
   const lines = [quality(r.score)+(r.queryScore?'·Q':'')+' '+route];
-  if(!same){
+  if(!same && (ip || direct)){
     if(ip) lines.push(...addressLines('入口',ip,entryCity(ip),entryLabel(ip),preferredProvider(ip)));
-    else lines.push(...addressLines('入口',direct ? '直连' : '未取得'));
+    else lines.push(...addressLines('入口','直连'));
     lines.push('');
   }
   if(r.ip) {
@@ -104,7 +104,7 @@ function end(message) {
   const counts = bands.map(() => 0);
   for (const r of rows) if (r.ip) counts[bandOf(r.score)]++;
   const lines = [];
-  if (rows.length) lines.push('纯净度 '+bands.map((b,i)=>b[1]+' '+counts[i]).join(' '));
+  if (count) lines.push('纯净度 '+bands.map((b,i)=>counts[i] ? b[1]+' '+counts[i] : '').filter(Boolean).join(' '));
   if (partial) lines.push('仅读到手选组');
   if (message) lines.push(message);
   const waiting = queue.filter(j => !j.url).length;
@@ -115,7 +115,7 @@ function end(message) {
     try { $persistentStore.write(String(pending ? pending.index : 0), cursorKey); } catch (_) {}
   }
   const missing=queue.filter(r=>r.url && r.target!=='DIRECT'&&!r.entryIP).length;
-  if(missing) console.log('[GroupIP 2.19.0] 未匹配入口 '+missing);
+  if(missing) console.log('[GroupIP 2.19.1] 未匹配入口 '+missing);
   const highest = [3,2,1,0,4].find(i => counts[i]) ?? 4;
   $done({
     title: '出口 ' + count + '/' + rows.length + ' · 已评 ' + (count-counts[4]) + ' · ' + pad(now.getHours()) + ':' + pad(now.getMinutes()),
