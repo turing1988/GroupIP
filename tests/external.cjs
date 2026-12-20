@@ -43,14 +43,14 @@ async function run(opt,legacy=false) {
  assert(!/SECRET|sub.test|dns.sample|POLICY::|192\.0\.2\.88/.test(panel+log.join('')));
  assert(!calls.some(o=>o.url.startsWith('http:')));
  if(!legacy) {
-   assert(panel.includes('A → N\n入口　：192.0.2.1 [配]'));
-   assert(panel.includes('B → N\n入口　：192.0.2.42\n'));
-   assert(panel.includes('Auto → N\n入口　：192.0.2.1 [配]'));
+   assert(panel.includes('A→N\n入口　：192.0.2.1 [配]'));
+   assert(panel.includes('B→N\n入口　：192.0.2.42\n'));
+   assert(panel.includes('Auto→N\n入口　：192.0.2.1 [配]'));
    assert(panel.includes('外部节点重名'));
  }
  if(opt.includes('subscription=1')){
-   assert(panel.includes('D → P-1\n入口　：192.0.2.5 [配]'));
-   assert(panel.includes('K → J\n入口　：192.0.2.6 [配]'));
+   assert(panel.includes('D→P-1\n入口　：192.0.2.5 [配]'));
+   assert(panel.includes('K→J\n入口　：192.0.2.6 [配]'));
    assert.equal(calls.filter(o=>o.url.includes('token=')).length,1);
  }else assert(!calls.some(o=>o.url.includes('sub.test')));
  if(opt.includes('dns=1')) assert(panel.includes('8.8.4.4 [候选]'));
@@ -66,16 +66,16 @@ async function run(opt,legacy=false) {
  vm.runInNewContext(src.split('setTimeout(()=>end(')[0],context);
  const row={group:'USA',target:'LA',score:6,ip:'192.0.2.1',kind:'住宅',origin:'原生',entry:'192.0.2.2 · 深圳 · 运营商 A（连接）'};
  const lines=context.renderRow(row).split('\n');
- assert.equal(lines[0],'🟢 6/100  USA → LA');
+ assert.equal(lines[0],'🟢 6 USA→LA');
  assert.equal(lines[5],'');
  assert.deepEqual(lines.slice(1).filter(Boolean).map(line=>line.split('：')[0]),
    ['入口　','位置　','属性　','运营商','落地　','位置　','属性　','运营商']);
- assert.equal(lines[3],'属性　：非公网地址');
- assert.equal(lines[8],'属性　：住宅 · 原生');
+ assert.equal(lines[3],'属性　：非公网');
+ assert.equal(lines[8],'属性　：住宅·原生');
  assert.equal(context.renderRow({...row,ip:'192.0.2.2'}).split('\n')[3],lines[3]);
  assert.equal(context.quality(null),'⚪ 未评分');
- assert.equal(context.quality(0),'🟢 0/100');
- assert.equal(context.quality(100),'🔴 100/100');
+ assert.equal(context.quality(0),'🟢 0');
+ assert.equal(context.quality(100),'🔴 100');
 }
 
 // Mock the two independent entry providers. No network or real subscription.
@@ -105,17 +105,17 @@ async function entryTests() {
  assert.equal(calls.length,1);
  assert.deepEqual(await scan(['8.8.8.8']),['属性　：机房']);
  assert.equal(calls.length,1);
- assert.deepEqual(await scan(['1.1.1.1'],'entry=0'),['属性　：检测已关闭']);
+ assert.deepEqual(await scan(['1.1.1.1'],'entry=0'),['属性　：已关闭']);
  await scan(['10.0.0.1','127.0.0.1','192.168.1.1','198.18.1.2','::1','fc00::1','2001:db8::1']);
  assert.equal(calls.length,1);
  mode='fallback';
  assert.deepEqual(await scan(['1.1.1.1']),['属性　：住宅']);
  assert.equal(calls.length,3);
  mode='fail';
- assert.deepEqual(await scan(['9.9.9.9']),['属性　：查询未确认']);
+ assert.deepEqual(await scan(['9.9.9.9']),['属性　：未确认']);
  mode='rate';saved.clear();
  await scan(['8.8.4.4']);
- assert.deepEqual(await scan(['8.8.4.4']),['属性　：限流，稍后重试']);
+ assert.deepEqual(await scan(['8.8.4.4']),['属性　：限流']);
  saved.clear();calls.length=0;mode='hosting';
  await scan(Array.from({length:12},(_,i)=>'8.8.8.'+(i+1)));
  assert.equal(calls.filter(x=>x.includes('cotoax')).length,5);
@@ -126,3 +126,16 @@ async function entryTests() {
  console.log('Entry checks passed');
 }
 entryTests().catch(e=>{console.error(e);process.exitCode=1});
+{
+ const c={};vm.runInNewContext(src.split('setTimeout(()=>end(')[0],c);
+ const group='非常长的自动选择策略组香港01',target='洛杉矶美国高速解锁节点专用线路07',ip='2606:4700:4700:abcd:1234:5678:9abc:ffff';
+ const row={group,target,ip,score:0,network:'运营商 Example International Telecommunication Network, Inc. AS64500'};
+ const panel=c.renderRow(row);
+ assert(panel.startsWith('🟢 0 '));
+ assert(panel.includes('…')&&panel.includes('07')&&panel.includes(ip));
+ assert(!panel.includes('AS64500')&&!panel.includes('Inc.'));
+ assert.equal(c.organization('运营商 AS64500'),'AS64500');
+ assert.equal(c.organization('运营商 Example, Co., Ltd. AS64500'),'Example');
+ assert.equal(c.organization('运营商 中国电信股份有限公司 AS4134'),'中国电信');
+ console.log(panel);
+}

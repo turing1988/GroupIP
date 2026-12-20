@@ -1,4 +1,4 @@
-// GroupIP 2.3.0 | Surge iOS | No routing changes. Only GET requests.
+// GroupIP 2.4.0 | Surge iOS | No routing changes. Only GET requests.
 // Set false to skip known direct routes. Dynamic groups may still use DIRECT.
 const includeDirect = true;
 const parallel = 4;
@@ -23,30 +23,62 @@ function bandOf(score) {
 }
 function quality(score) {
   const level = bandOf(score);
-  return level === 4 ? '⚪ 未评分' : bands[level][1]+' '+score+'/100';
+  return level === 4 ? '⚪ 未评分' : bands[level][1]+' '+score;
+}
+// Display only. Preserve the ends of long names so node numbers remain visible.
+function compact(text, budget) {
+  const chars=Array.from(text);
+  const width=c=>c.charCodeAt(0)<128?1:2;
+  const size=chars.reduce((sum,c)=>sum+width(c),0);
+  if(size<=budget) return text;
+  let tail='', head='', left=budget-2;
+  while(chars.length && left-width(chars[chars.length-1])>=Math.ceil((budget-2)*0.65)) {
+    const c=chars.pop();
+    tail=c+tail;
+    left-=width(c);
+  }
+  for(const c of chars) {
+    if(width(c)>left) break;
+    head+=c;
+    left-=width(c);
+  }
+  return head.trimEnd()+'…'+tail.trimStart();
 }
 function organization(value) {
-  return clean(value).replace(/^运营商 /,'').replace(/\s+(AS\d+)$/, '（$1）') || '未知';
+  const raw=clean(value).replace(/^运营商 /,'').replace(/\s+/g,' ');
+  const name=raw.replace(/\s+AS\d+$/i,'')
+    .replace(/(?:[\s,，]+(?:co\.?|ltd\.?|llc|inc\.?|limited|corp\.?|corporation|gmbh|plc))+$/i,'')
+    .replace(/(?:股份有限|有限责任|有限)公司$/,'');
+  return compact(name||raw||'未知',24);
+}
+function shortDetail(text) {
+  return text.replace(/^未取得（(.+)）$/,'$1').replace('策略组未返回实际节点','节点未返回')
+    .replace('无可用节点地址','无节点地址').replace('域名无可用缓存','无 DNS 缓存')
+    .replace('非住宅（机房等）','非住宅').replace('类型未知','未知')
+    .replace('非公网地址','非公网').replace('检测已关闭','已关闭')
+    .replace('查询未确认','未确认').replace('限流，稍后重试','限流')
+    .replace(/ · /g,'·');
 }
 // Three left-aligned full-width cells before each colon, independent of Latin font metrics.
 function addressLines(side, address, location, attributes, provider) {
-  const lines=[side+'　：'+address];
+  const lines=[side+'　：'+shortDetail(address)];
   if (location !== undefined) {
     lines.push('位置　：'+(location||'城市未知'),
-      '属性　：'+attributes, '运营商：'+organization(provider));
+      '属性　：'+shortDetail(attributes), '运营商：'+organization(provider));
   }
   return lines;
 }
 function renderRow(r) {
   const direct = r.target === 'DIRECT';
   const label = name => clean(clean(name).replace(/[\u{1F1E6}-\u{1F1FF}]+/gu,'')) || '未命名';
-  const route = label(r.group)+(r.target !== r.group ? ' → '+label(r.target) : '');
+  const group=label(r.group), target=label(r.target);
+  const route=group===target ? compact(group,30) : compact(group,12)+'→'+compact(target,17);
   const entry = clean(r.entry);
   const source = entry.endsWith('（DNS 候选）') ? ' [候选]' : entry.endsWith('（配置）') ? ' [配]' : '';
   const [address,place,...provider] = entry.replace(/（(DNS 候选|配置|连接)）$/,'').split(' / ')[0].split(' · ');
   const ip = direct ? '' : literal(address);
   const attributes = [r.kind||'类型未知',r.origin].filter(Boolean).join(' · ');
-  const lines = [quality(r.score)+'  '+route];
+  const lines = [quality(r.score)+' '+route];
   if(ip) {
     const same = ip === r.ip;
     const location = cityByIP.get(ip) || (same && r.place) || place || '城市未知';
@@ -54,7 +86,7 @@ function renderRow(r) {
     lines.push(...addressLines('入口',ip+source,location,entryLabel(ip),
       same && (!org || org==='运营商 未知') ? r.network : org));
   } else {
-    lines.push(...addressLines('入口',direct ? '直连，无代理入口' : entry || '未取得'));
+    lines.push(...addressLines('入口',direct ? '直连' : entry || '未取得'));
   }
   lines.push('');
   if(r.ip) {
@@ -79,10 +111,10 @@ function end(message) {
   const counts = bands.map(() => 0);
   for (const r of rows) counts[bandOf(r.score)]++;
   const lines = [];
-  if (partial) lines.push('仅读到手选组 · 全组列表不可用');
+  if (partial) lines.push('仅读到手选组');
   if (message) lines.push(message);
   const waiting = queue.filter(j => !j.url).length;
-  if (waiting) lines.push('剩余 ' + waiting + ' 条线路，下次刷新优先检测');
+  if (waiting) lines.push('待测 '+waiting+' 条');
   if (rows.length) lines.push((lines.length?'\n':'')+displayRows(rows).join('\n\n'));
   const pending = queue.find(job => !job.ready);
   if (queue.length) {
@@ -95,12 +127,12 @@ function end(message) {
       const key=r.entry||r.error||'查询未完成';
       reasons.set(key,(reasons.get(key)||0)+1);
     }
-    console.log('[GroupIP 2.3] 外部节点名 '+external.size+'，入口缺失 '+failures.length+'，'+
+    console.log('[GroupIP 2.4] 外部节点名 '+external.size+'，入口缺失 '+failures.length+'，'+
       Array.from(reasons,([k,v])=>k+' × '+v).join('，'));
   }
   const highest = [3,2,1,0,4].find(i => counts[i]) ?? 4;
   $done({
-    title: '出口 ' + count + '/' + rows.length + '  ·  已评分 ' + (rows.length-counts[4]) + '  ·  ' + pad(now.getHours()) + ':' + pad(now.getMinutes()),
+    title: '出口 ' + count + '/' + rows.length + ' · 已评 ' + (rows.length-counts[4]) + ' · ' + pad(now.getHours()) + ':' + pad(now.getMinutes()),
     content: lines.join('\n'), icon: 'network', 'icon-color': bands[highest][3]
   });
 }
@@ -730,5 +762,5 @@ async function main(){
     end();
   }
 }
-setTimeout(()=>end('本轮时间已到，刷新时优先检测未完成项。'),56000);
+setTimeout(()=>end('本轮超时，刷新续测'),56000);
 main().catch(()=>end('读取策略或处理结果失败，请重新刷新。'));
