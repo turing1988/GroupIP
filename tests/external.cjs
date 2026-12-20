@@ -43,14 +43,14 @@ async function run(opt,legacy=false) {
  assert(!/SECRET|sub.test|dns.sample|POLICY::|192\.0\.2\.88/.test(panel+log.join('')));
  assert(!calls.some(o=>o.url.startsWith('http:')));
  if(!legacy) {
-   assert(panel.includes('A → N\n入口: 192.0.2.1 [配]'));
-   assert(panel.includes('B → N\n入口: 192.0.2.42\n'));
-   assert(panel.includes('Auto → N\n入口: 192.0.2.1 [配]'));
+   assert(panel.includes('A → N\n入口ＩＰ：192.0.2.1 [配]'));
+   assert(panel.includes('B → N\n入口ＩＰ：192.0.2.42\n'));
+   assert(panel.includes('Auto → N\n入口ＩＰ：192.0.2.1 [配]'));
    assert(panel.includes('外部节点重名'));
  }
  if(opt.includes('subscription=1')){
-   assert(panel.includes('D → P-1\n入口: 192.0.2.5 [配]'));
-   assert(panel.includes('K → J\n入口: 192.0.2.6 [配]'));
+   assert(panel.includes('D → P-1\n入口ＩＰ：192.0.2.5 [配]'));
+   assert(panel.includes('K → J\n入口ＩＰ：192.0.2.6 [配]'));
    assert.equal(calls.filter(o=>o.url.includes('token=')).length,1);
  }else assert(!calls.some(o=>o.url.includes('sub.test')));
  if(opt.includes('dns=1')) assert(panel.includes('8.8.4.4 [候选]'));
@@ -59,3 +59,21 @@ async function run(opt,legacy=false) {
  console.log(opt,legacy,log);
 }
 (async()=>{await run('subscription=1&dns=0');await run('subscription=1&dns=1');await run('');await run('subscription=1',true)})()
+
+// Panel layout and attribution when entry and exit differ.
+{
+ const context={};
+ vm.runInNewContext(src.split('setTimeout(()=>end(')[0],context);
+ const row={group:'USA',target:'LA',score:6,ip:'192.0.2.1',kind:'住宅',origin:'原生',entry:'192.0.2.2 · 深圳 · 运营商 A（连接）'};
+ const lines=context.renderRow(row).split('\n');
+ assert.equal(lines[0],'🟢 6/100  USA → LA');
+ assert.equal(lines[5],'');
+ assert.deepEqual(lines.slice(1).filter(Boolean).map(line=>line.split('：')[0]),
+   ['入口ＩＰ','位　　置','属　　性','运营商　','落地ＩＰ','位　　置','属　　性','运营商　']);
+ assert.equal(lines[3],'属　　性：未知');
+ assert.equal(lines[8],'属　　性：住宅 · 原生');
+ assert.equal(context.renderRow({...row,ip:'192.0.2.2'}).split('\n')[3],lines[8]);
+ assert.equal(context.quality(null),'⚪ 未评分');
+ assert.equal(context.quality(0),'🟢 0/100');
+ assert.equal(context.quality(100),'🔴 100/100');
+}

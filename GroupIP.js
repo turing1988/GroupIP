@@ -1,4 +1,4 @@
-// GroupIP 2.1.0 | Surge iOS | No routing changes. Only GET requests.
+// GroupIP 2.2.0 | Surge iOS | No routing changes. Only GET requests.
 // Set false to skip known direct routes. Dynamic groups may still use DIRECT.
 const includeDirect = true;
 const parallel = 4;
@@ -23,11 +23,19 @@ function bandOf(score) {
 }
 function quality(score) {
   const level = bandOf(score);
-  if(level === 4) return '⚪ 未评分';
-  return bands[level][1]+' '+['高','中等','较低','低'][level]+'（风险分 '+score+'/100）';
+  return level === 4 ? '⚪ 未评分' : bands[level][1]+' '+score+'/100';
 }
 function organization(value) {
   return clean(value).replace(/^运营商 /,'').replace(/\s+(AS\d+)$/, '（$1）') || '未知';
+}
+// Four full-width cells before each colon, independent of Latin font metrics.
+function addressLines(side, address, location, attributes, provider) {
+  const lines=[side+'ＩＰ：'+address];
+  if (location !== undefined) {
+    lines.push('位　　置：'+(location||'城市未知'),
+      '属　　性：'+attributes, '运营商　：'+organization(provider));
+  }
+  return lines;
 }
 function renderRow(r) {
   const direct = r.target === 'DIRECT';
@@ -37,25 +45,23 @@ function renderRow(r) {
   const source = entry.endsWith('（DNS 候选）') ? ' [候选]' : entry.endsWith('（配置）') ? ' [配]' : '';
   const [address,place,...provider] = entry.replace(/（(DNS 候选|配置|连接)）$/,'').split(' / ')[0].split(' · ');
   const ip = direct ? '' : literal(address);
-  const lines = [route];
+  const attributes = [r.kind||'类型未知',r.origin].filter(Boolean).join(' · ');
+  const lines = [quality(r.score)+'  '+route];
   if(ip) {
     const same = ip === r.ip;
-    const location = cityByIP.get(ip) || (same && r.place) || place;
+    const location = cityByIP.get(ip) || (same && r.place) || place || '城市未知';
     const org = provider.join(' · ');
-    lines.push('入口: '+ip+source, '位置: '+(location||'未知'),
-      '运营商: '+organization(same && (!org || org==='运营商 未知') ? r.network : org));
+    lines.push(...addressLines('入口',ip+source,location,same ? attributes : '未知',
+      same && (!org || org==='运营商 未知') ? r.network : org));
   } else {
-    lines.push('入口: '+(direct ? '直连，无代理入口' : entry || '未取得'));
+    lines.push(...addressLines('入口',direct ? '直连，无代理入口' : entry || '未取得'));
   }
   lines.push('');
   if(r.ip) {
-    lines.push('落地 IP: '+r.ip, '位置: '+(cityByIP.get(r.ip)||r.place||'未知'),
-      '运营商: '+organization(r.network),
-      '属性: '+[r.kind||'类型未知',r.origin].filter(Boolean).join(' · '));
+    lines.push(...addressLines('落地',r.ip,cityByIP.get(r.ip)||r.place||'城市未知',attributes,r.network));
   } else {
-    lines.push('落地 IP: '+(r.error || (r.deferred ? '待下轮检测' : '本轮超时')), '属性: 未知');
+    lines.push(...addressLines('落地',r.error || (r.deferred ? '待下轮检测' : '本轮超时')));
   }
-  lines.push('纯净度: '+quality(r.score));
   return lines.join('\n');
 }
 function displayRows(list) {
@@ -72,9 +78,7 @@ function end(message) {
   const count = rows.filter(r => r.ip).length;
   const counts = bands.map(() => 0);
   for (const r of rows) counts[bandOf(r.score)]++;
-  const summary = counts.map((n,i) => n ? bands[i][1] + ' ' + n : '').filter(Boolean).join('   ');
   const lines = [];
-  if (summary) lines.push(summary);
   if (partial) lines.push('仅读到手选组 · 全组列表不可用');
   if (message) lines.push(message);
   const waiting = queue.filter(j => !j.url).length;
@@ -91,7 +95,7 @@ function end(message) {
       const key=r.entry||r.error||'查询未完成';
       reasons.set(key,(reasons.get(key)||0)+1);
     }
-    console.log('[GroupIP 2.1] 外部节点名 '+external.size+'，入口缺失 '+failures.length+'，'+
+    console.log('[GroupIP 2.2] 外部节点名 '+external.size+'，入口缺失 '+failures.length+'，'+
       Array.from(reasons,([k,v])=>k+' × '+v).join('，'));
   }
   const highest = [3,2,1,0,4].find(i => counts[i]) ?? 4;
