@@ -1,4 +1,4 @@
-// GroupIP 2.5.0 | Surge iOS | No routing changes. Only GET requests.
+// GroupIP 2.6.0 | Surge iOS | No routing changes. Only GET requests.
 // Set false to skip known direct routes. Dynamic groups may still use DIRECT.
 const includeDirect = true;
 const parallel = 4;
@@ -59,12 +59,17 @@ function shortDetail(text) {
     .replace('查询未确认','未确认').replace('限流，稍后重试','限流')
     .replace(/ · /g,'·');
 }
-// Three left-aligned full-width cells before each colon, independent of Latin font metrics.
+// Surge renders plain text. Keep natural glyphs and pad only after the key.
+// Target three ems. ASCII capitals in ASN occupy approximately two ems.
+function field(key, value) {
+  const width = key === 'ASN' ? 2 : Array.from(key).length;
+  return key + '\u3000'.repeat(Math.max(0, 3-width)) + '：' + value;
+}
 function addressLines(side, address, location, attributes, provider) {
-  const lines=[side+'　：'+shortDetail(address)];
+  const lines=[field(side,shortDetail(address))];
   if (location !== undefined) {
-    lines.push('位置　：'+(location||'城市未知'),
-      '属性　：'+shortDetail(attributes), 'ＡＳＮ：'+organization(provider));
+    lines.push(field('位置',location||'城市未知'),
+      field('属性',shortDetail(attributes)),field('ASN',organization(provider)));
   }
   return lines;
 }
@@ -127,7 +132,7 @@ function end(message) {
       const key=r.entry||r.error||'查询未完成';
       reasons.set(key,(reasons.get(key)||0)+1);
     }
-    console.log('[GroupIP 2.5] 外部节点名 '+external.size+'，入口缺失 '+failures.length+'，'+
+    console.log('[GroupIP 2.6] 外部节点名 '+external.size+'，入口缺失 '+failures.length+'，'+
       Array.from(reasons,([k,v])=>k+' × '+v).join('，'));
   }
   const highest = [3,2,1,0,4].find(i => counts[i]) ?? 4;

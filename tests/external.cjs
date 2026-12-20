@@ -69,7 +69,7 @@ async function run(opt,legacy=false) {
  assert.equal(lines[0],'🟢 6 USA→LA');
  assert.equal(lines[5],'');
  assert.deepEqual(lines.slice(1).filter(Boolean).map(line=>line.split('：')[0]),
-   ['入口　','位置　','属性　','ＡＳＮ','落地　','位置　','属性　','ＡＳＮ']);
+   ['入口　','位置　','属性　','ASN　','落地　','位置　','属性　','ASN　']);
  assert.equal(lines[3],'属性　：非公网');
  assert.equal(lines[8],'属性　：住宅·原生');
  assert.equal(context.renderRow({...row,ip:'192.0.2.2'}).split('\n')[3],lines[3]);
