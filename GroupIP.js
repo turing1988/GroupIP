@@ -1,4 +1,4 @@
-// GroupIP 2.22.7 | Surge iOS | No routing changes. Only GET requests.
+// GroupIP 2.22.8 | Surge iOS | No routing changes. Only GET requests.
 // Set false to skip known direct routes. Dynamic groups may still use DIRECT.
 const includeDirect = true;
 const lookupParallel = 4;
@@ -93,23 +93,18 @@ const clean = x => typeof x === 'string' ? x.replace(/[\r\n\t]/g,' ').trim() : '
 const pad = x => ('0'+x).slice(-2);
 let finished=false, partial=false, rows=[], queue=[], next=0;
 // Presentation thresholds only. Keep IPPure fraudScore unchanged.
-const bands = [
-  [20, '🟢', '低风险'],
-  [40, '🟡', '中风险'],
-  [70, '🟠', '较高风险'],
-  [101,'🔴', '高风险'],
-  [null,'⚪', '未评分']
-];
+const limits = [20, 40, 70, 101];
+const unscored = limits.length, timeoutBand = unscored + 1;
+const dots = ['🟢', '🟡', '🟠', '🔴', '⚪', '⚪'];
 function bandOf(score) {
-  if (!Number.isFinite(score) || score < 0 || score > 100) return 4;
-  return bands.findIndex(b => score < b[0]);
+  if (!Number.isFinite(score) || score < 0 || score > 100) return unscored;
+  return limits.findIndex(limit => score < limit);
 }
 // Figure spaces follow digit width. Narrow spaces compensate for punctuation.
-function quality(score, timedOut=false) {
-  const level=bandOf(score);
-  const mark=timedOut?'-':level===4?'?':String(Math.min(99,Math.floor(score)));
+function quality(score, level=bandOf(score)) {
+  const mark=level===timeoutBand?'-':level===unscored?'?':String(Math.min(99,Math.floor(score)));
   const extra=mark==='-'?'\u2009':mark==='?'?'\u200a':'';
-  return bands[level][1]+' '+mark.padEnd(2,'\u2007')+extra;
+  return dots[level]+' '+mark.padEnd(2,'\u2007')+extra;
 }
 // Display only. Preserve the ends of long names so node numbers remain visible.
 function compact(text, budget) {
@@ -159,17 +154,21 @@ function addressLines(side, address, location, attributes, provider) {
 function isTimeout(r) {
   return !r.ip && (r.error==='超时'||(!r.error&&!r.deferred));
 }
-function renderRow(r) {
+function rowBand(r) {
+  return isTimeout(r) ? timeoutBand : bandOf(r.score);
+}
+function renderRow(r, level=rowBand(r)) {
   const direct = r.target === 'DIRECT';
   const label = name => clean(clean(name).replace(/[\u{1F1E6}-\u{1F1FF}]+/gu,'')) || '未命名';
   const group=label(r.group), target=label(r.target);
   const route=group===target ? compact(group,30) : compact(group,12)+'·'+compact(target,17);
   const ip = direct ? '' : r.entryIP;
   const same=!!r.ip && !!ip && literal(ip)===r.ip;
-  const kind=r.kind || (same && validTypes.has(entryTypes.get(ip)) && entryTypes.get(ip));
+  const entryKind=same && entryTypes.get(ip);
+  const kind=r.kind || (validTypes.has(entryKind) && entryKind);
   const attributes = [kind||'类型未知',r.origin].filter(Boolean).join(' · ');
-  const timedOut=isTimeout(r);
-  const score=quality(r.score,timedOut);
+  const timedOut=level===timeoutBand;
+  const score=quality(r.score,level);
   const lines = [score+' '+route+(r.queryScore?'·Q':'')];
   if(!same && (ip || direct)){
     if(ip) lines.push(...addressLines('入口',ip,entryCity(ip),entryLabel(ip),preferredProvider(ip)));
@@ -194,31 +193,31 @@ function end(message) {
     if(!row.ready&&!pending)pending=row;
   }
   const now = new Date();
-  const counts = bands.map(() => 0);
-  let count=0, timeouts=0;
-  for (const r of rows) {
-    if (r.ip) {
-      count++;
-      const level=bandOf(r.score);
-      counts[level]++;
-    }
-    else if (isTimeout(r)) timeouts++;
-  }
-  const lines = [];
-  const summary=bands.slice(0,4).map((b,i)=>counts[i] ? b[1]+' '+counts[i] : '').filter(Boolean);
-  if (counts[4]) summary.push('⚪ ? '+counts[4]);
-  if (timeouts) summary.push('⚪ - '+timeouts);
+  const counts = dots.map(() => 0);
+  let count=0;
+  const blocks=rows.map(r=>{
+    const level=rowBand(r);
+    if(r.ip) count++;
+    if(r.ip || level===timeoutBand) counts[level]++;
+    return renderRow(r,level);
+  });
+  const lines = [], summary = [];
+  counts.forEach((n,i)=>{
+    if(!n) return;
+    const prefix=i===unscored?'? ':i===timeoutBand?'- ':'';
+    summary.push(dots[i]+' '+prefix+n);
+  });
   if (summary.length) lines.push(summaryLine(summary.join(' ')));
   if (partial) lines.push('仅读到手选组');
   if (message) lines.push(message);
   if (waiting) lines.push('待测 '+waiting+' 条');
-  if (rows.length) lines.push((lines.length?'\n':'')+rows.map(renderRow).join('\n\n'));
+  if (rows.length) lines.push((lines.length?'\n':'')+blocks.join('\n\n'));
   if (queue.length) {
     try { $persistentStore.write(String(pending ? pending.index : 0), cursorKey); } catch (_) {}
   }
-  if(missing) console.log('[GroupIP 2.22.7] 未匹配入口 '+missing);
+  if(missing) console.log('[GroupIP 2.22.8] 未匹配入口 '+missing);
   const panel={
-    title: headerDigits('出口 ' + count + '/' + rows.length + ' · 已评 ' + (count-counts[4]) + ' · ' + pad(now.getHours()) + ':' + pad(now.getMinutes())),
+    title: headerDigits('出口 ' + count + '/' + rows.length + ' · 已评 ' + (count-counts[unscored]) + ' · ' + pad(now.getHours()) + ':' + pad(now.getMinutes())),
     content: lines.join('\n'), ...panelStyle
   };
   if(isPanel||isCron)finishPanel(panel,count);
