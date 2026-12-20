@@ -12,32 +12,37 @@ const src=fs.readFileSync('GroupIP.js','utf8');
    ['入口','位置','属性','网络','落地','位置','属性','网络']);
  assert.equal(lines[3],'属性: 非公网');
  assert.equal(lines[8],'属性: 住宅·原生');
- assert.equal(context.renderRow({...row,ip:'192.0.2.2'}).split('\n')[3],lines[3]);
+ for(const [ip,entryIP] of [['192.0.2.2','192.0.2.2'],['2001:db8::1','2001:0DB8:0:0:0:0:0:1']]){
+   const merged=context.renderRow({...row,ip,entryIP}).split('\n');
+   assert.equal(merged.length,5);
+   assert.equal(merged[1],'直连: '+ip);
+   assert.equal(merged[3],'属性: 住宅·原生');
+ }
+ assert(context.renderRow({...row,entryIP:''}).includes('入口: 未取得\n\n落地: '));
  assert.equal(context.quality(null),'⚪ 未评分');
  assert.equal(context.quality(0),'🟢 0');
  assert.equal(context.quality(100),'🔴 100');
 }
 
-// Mock the two independent entry providers. No network or real subscription.
+// Mock the entry lookup. No network or real subscription.
 async function entryTests() {
  const saved=new Map(), calls=[];
  let mode='hosting';
  const ctx={setTimeout:()=>{},$persistentStore:{read:k=>saved.get(k),write:(v,k)=>saved.set(k,v)},
  $httpClient:{get:(opt,cb)=>{
-   const url=opt.url,primary=url.includes('cotoax');
-   const ip=decodeURIComponent(primary?url.split('ip=')[1]:url.split('/').pop());
+   const url=opt.url;
+   const ip=decodeURIComponent(url.split('/').pop());
    calls.push(url);
    assert.equal(opt['auto-redirect'],false);
    if(mode==='fail')return cb('timeout');
    if(mode==='rate')return cb(null,{status:429,headers:{'Retry-After':'60'}},'');
-   if(mode==='fallback'&&primary)return cb(null,{status:200},'{"ip":"API Rate Limited"}');
    cb(null,{status:200},JSON.stringify(mode==='fallback'?{ip,connection_type:'residential'}:{ip,type:'Hosting'}));
  }}};
  const base=src.split('setTimeout(()=>end(')[0];
  const scan=async (addresses,opt='entry=1')=>{
    const c={...ctx,$argument:opt};
    vm.runInNewContext(base,c);
-   c.input=addresses.map(ip=>({group:'G',target:'N',ip:'8.8.8.8',kind:'住宅',entryIP:ip}));
+   c.input=addresses.map(ip=>({group:'G',target:'N',ip:'192.0.2.5',kind:'住宅',entryIP:ip}));
    await vm.runInNewContext('rows=input;completeEntryTypes()',c);
    return c.input.map(row=>c.renderRow(row).split('\n')[3]);
  };
@@ -50,7 +55,7 @@ async function entryTests() {
  assert.equal(calls.length,1);
  mode='fallback';
  assert.deepEqual(await scan(['1.1.1.1']),['属性: 住宅']);
- assert.equal(calls.length,3);
+ assert.equal(calls.length,2);
  mode='fail';
  assert.deepEqual(await scan(['9.9.9.9']),['属性: 未确认']);
  mode='rate';saved.clear();
@@ -58,7 +63,6 @@ async function entryTests() {
  assert.deepEqual(await scan(['8.8.4.4']),['属性: 限流']);
  saved.clear();calls.length=0;mode='hosting';
  await scan(Array.from({length:12},(_,i)=>'8.8.8.'+(i+1)));
- assert.equal(calls.filter(x=>x.includes('cotoax')).length,5);
  assert.equal(calls.length,12);
  const c={};vm.runInNewContext(base,c);
  assert.equal(c.classifyEntry('1.1.1.1',{ip:'8.8.8.8',type:'Residential'}),'');
@@ -194,7 +198,7 @@ orderAndIPv6().catch(e=>{console.error(e);process.exitCode=1});
 async function ipv6EnrichmentTests(){
   const a='2606:4700:4700::1111', b='2001:4860:4860::8888';
   async function run(options,mode){
-    const calls=[],records=[],logs=[],saved=new Map();
+    const calls=[],records=[],logs=[],timeouts=[],saved=new Map();
     saved.set('GroupIP_provider_v2',JSON.stringify([[a,{success:true,ip:a,city:'东京',until:Date.now()+60000}]]));
     let output;
     const c={setTimeout:()=>{},$argument:options,console:{log:s=>logs.push(s)},
@@ -203,24 +207,25 @@ async function ipv6EnrichmentTests(){
       $httpAPI:(m,p,body,cb)=>cb(p.includes('policies?')?{'policy-groups':['Z','A']}:p.endsWith('recent')?{requests:records}:{}),
       $httpClient:{get:(o,cb)=>{
         const url=o.url;
-        calls.push(url);
+        calls.push(url);timeouts.push(o.timeout);
         const ok=x=>cb(null,{status:200},JSON.stringify(x));
         if(o.policy){
           records.push({URL:url,remoteAddress:'[2606:4700:4700:0000:0000:0000:0000:1111]:443'});
-          return ok({ip:b,city:'Tokyo',fraudScore:31,isBroadcast:'false'});
+          return ok({ip:b,city:'Tokyo',fraudScore:mode==='zero'?null:31,isBroadcast:'false'});
         }
         if(url.includes('ipwho.is'))return mode==='partial'?ok({ip:a,success:true,connection:{isp:'Recovered ISP'}}):cb(null,{status:429},'');
+        if(mode==='partial'&&url.includes('ipaddress.you'))return ok({ip:url.split('/').pop(),type:'Residential'});
         if(url.includes('api.ipquery.io')){
+          if(mode==='partial')return cb('timeout');
           const ip=url.split('/')[3].split('?')[0];
           return ok({ip:mode==='mismatch'?'2001:db8::4':ip===a?'2606:4700:4700:0:0:0:0:1111':b,
-            isp:{isp:ip===a?'Entry ISP':'Exit ISP'},risk:{is_datacenter:ip===b,is_mobile:ip===a}});
+            isp:{isp:ip===a?'Entry ISP':'Exit ISP'},risk:{risk_score:0,is_datacenter:ip===b,is_mobile:ip===a}});
         }
-        if(mode==='partial'&&url.includes('cotoax'))return ok({ip:decodeURIComponent(url.split('ip=')[1]),type:'Residential'});
         cb('timeout');
       }},$done:r=>{output=r.content}};
     vm.runInNewContext(src,c);
     for(let n=0;n<8&&!output;n++) await new Promise(setImmediate);
-    assert(output);
+    assert(output);assert(timeouts.every(t=>t===8));
     assert(!logs.join('').includes(a));
     return {output,calls};
   }
@@ -230,7 +235,10 @@ async function ipv6EnrichmentTests(){
   assert(full.output.includes('属性: 机房·原生\n网络: Exit ISP'));
   assert(full.output.startsWith('🟡 31 Z→one'));
   assert.equal(full.calls.filter(x=>x.includes('ipquery.io')).length,2);
+  assert.equal(full.calls.length,4);
+  assert((await run(opt,'zero')).output.startsWith('🟢 0·Q Z→one'));
   const partial=await run(opt,'partial');
+  assert(partial.calls.slice(2,4).every(url=>url.includes('ipquery.io')));
   assert(partial.output.includes('属性: 住宅\n网络: Recovered ISP'));
   assert(partial.calls.some(x=>x.includes('ipwho.is/'+a)));
   const bad=await run(opt,'mismatch');
