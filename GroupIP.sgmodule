@@ -1,4 +1,5 @@
 #!name=策略组入口与落地 · GroupIP
+#!icon=https://raw.githubusercontent.com/turing1988/GroupIP/main/icon.png
 #!desc=显示各策略组的入口与落地 IP、位置、属性、运营商及落地纯净度。
 #!category=网络检测
 #!author=turing1988

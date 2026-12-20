@@ -1,4 +1,4 @@
-# GroupIP
+# <img src="icon.png" width="48" height="48" alt="" align="center"> GroupIP
 
 Surge 面板，按策略组配置顺序显示当前节点的入口与落地 IP、国家·城市、网络属性、运营商和落地风险分。支持 IPv4 和 IPv6。
 
