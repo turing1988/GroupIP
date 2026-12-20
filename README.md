@@ -4,13 +4,9 @@
 
 **[一键安装到 Surge](surge:///install-module?url=https%3A%2F%2Fraw.githubusercontent.com%2Fturing1988%2FGroupIP%2Fmain%2FGroupIP.sgmodule)** · [模块地址](https://raw.githubusercontent.com/turing1988/GroupIP/main/GroupIP.sgmodule)
 
-![GroupIP v2.22.6 面板预览（模拟数据）](preview.png?v=2.22.6)
+![GroupIP v2.22.7 面板预览（模拟数据）](preview.png?v=2.22.7)
 
-## 盾牌配色
-
-分数越低越好，盾牌显示最高风险等级。
-
-![盾牌配色（上浅下深）](shield-colors.png)
+风险分越低越好。🟢 0–19　🟡 20–39　🟠 40–69　🔴 70–99
 
 `?` 未评分 · `-` 超时 · `Q` 备用评分 · “直连”仅表示出入口 IP 相同。
 

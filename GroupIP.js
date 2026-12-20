@@ -1,4 +1,4 @@
-// GroupIP 2.22.6 | Surge iOS | No routing changes. Only GET requests.
+// GroupIP 2.22.7 | Surge iOS | No routing changes. Only GET requests.
 // Set false to skip known direct routes. Dynamic groups may still use DIRECT.
 const includeDirect = true;
 const lookupParallel = 4;
@@ -15,7 +15,7 @@ const requestTimeout=8;
 const scriptTimeout=60;
 const refreshMinutes=integerOption('refresh');
 const cronEnabled=Number.isSafeInteger(refreshMinutes*60000)&&refreshMinutes*60>scriptTimeout;
-const panelIcon='checkmark.shield.fill';
+const panelStyle={icon:'checkmark.shield.fill','icon-color':'#007AFF'};
 const panelKey='GroupIP_lastPanel_v1',lockKey='GroupIP_running_v1';
 const isCron=options.includes('mode=cron')||(typeof $cronexp==='string'&&!!$cronexp.trim());
 const trigger=typeof $trigger==='string'?$trigger:'';
@@ -39,9 +39,9 @@ function summaryLine(value){
 function cachedPanel(last){
   const panel=last?.panel;
   if(!panel?.title||typeof panel.content!=='string')
-    return {title:'策略组入口与落地',content:'点按刷新 · 直连组也会访问 IPPure',icon:panelIcon,'icon-color':bands[4][3]};
+    return {title:'策略组入口与落地',content:'点按刷新 · 直连组也会访问 IPPure',...panelStyle};
   const content=panel.content.replace(/^(?:纯净度|统计):? +([^\n]*)/,(_,value)=>summaryLine(value));
-  return {...panel,icon:panelIcon,'icon-color':panel['icon-color']||bands[4][3],title:headerDigits(panel.title),content};
+  return {...panel,...panelStyle,title:headerDigits(panel.title),content};
 }
 function cronDue(last){
   const prior=last?.started??last?.time;
@@ -94,11 +94,11 @@ const pad = x => ('0'+x).slice(-2);
 let finished=false, partial=false, rows=[], queue=[], next=0;
 // Presentation thresholds only. Keep IPPure fraudScore unchanged.
 const bands = [
-  [20, '🟢', '低风险', '#30B86C'],
-  [40, '🟡', '中风险', '#E9B600'],
-  [70, '🟠', '较高风险', '#F48B27'],
-  [101,'🔴', '高风险', '#F34B45'],
-  [null,'⚪', '未评分', '#92969D']
+  [20, '🟢', '低风险'],
+  [40, '🟡', '中风险'],
+  [70, '🟠', '较高风险'],
+  [101,'🔴', '高风险'],
+  [null,'⚪', '未评分']
 ];
 function bandOf(score) {
   if (!Number.isFinite(score) || score < 0 || score > 100) return 4;
@@ -216,11 +216,10 @@ function end(message) {
   if (queue.length) {
     try { $persistentStore.write(String(pending ? pending.index : 0), cursorKey); } catch (_) {}
   }
-  if(missing) console.log('[GroupIP 2.22.6] 未匹配入口 '+missing);
-  const highest = [3,2,1,0,4].find(i => counts[i]) ?? 4;
+  if(missing) console.log('[GroupIP 2.22.7] 未匹配入口 '+missing);
   const panel={
     title: headerDigits('出口 ' + count + '/' + rows.length + ' · 已评 ' + (count-counts[4]) + ' · ' + pad(now.getHours()) + ':' + pad(now.getMinutes())),
-    content: lines.join('\n'), icon: panelIcon, 'icon-color': bands[highest][3]
+    content: lines.join('\n'), ...panelStyle
   };
   if(isPanel||isCron)finishPanel(panel,count);
   if(isCron)$done();
