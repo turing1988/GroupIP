@@ -36,7 +36,7 @@ const src=fs.readFileSync('GroupIP.js','utf8');
  ctx.input.push({group:'Failed',target:'N',error:'超时'});
  vm.runInNewContext(src.split('setTimeout(()=>end(')[0],ctx);
  vm.runInNewContext('rows=input;end()',ctx);
- assert(output.content.startsWith('纯净度 🟢 2 🟡 2 🟠 2 🔴 2 ⚪未知 1 ⚪超时 1\n\n'));
+ assert(output.content.startsWith('纯净度 🟢 2 🟡 2 🟠 2 🔴 2 ⚪ ? 1 ⚪ - 1\n\n'));
  assert(output.title.includes('出口 9/10 · 已评 8'));
 }
 {
@@ -44,7 +44,7 @@ const src=fs.readFileSync('GroupIP.js','utf8');
  const ctx={$done:r=>output=r};
  vm.runInNewContext(src.split('setTimeout(()=>end(')[0],ctx);
  vm.runInNewContext("rows=[{group:'G',target:'N',error:'超时'}];end()",ctx);
- assert(output.content.startsWith('纯净度 ⚪超时 1\n\n'));
+ assert(output.content.startsWith('纯净度 ⚪ - 1\n\n'));
 }
 // Mock the entry lookup. No network or real subscription.
 async function entryTests() {
@@ -205,7 +205,7 @@ async function orderAndIPv6(){
   }},$done:r=>{panel=r.content}};
  vm.runInNewContext(src,ctx);
  for(let i=0;i<10&&!panel;i++)await new Promise(setImmediate);
- assert(panel.startsWith('纯净度 🟢 1 🔴 1 ⚪未知 1\n\n'));
+ assert(panel.startsWith('纯净度 🟢 1 🔴 1 ⚪ ? 1\n\n'));
  assert.deepEqual(panel.split('\n').filter(x=>/^[🔴⚪🟢]/u.test(x)),['🔴 91\u2007 Z·slow','⚪ ?\u2007\u2007\u200a B·node','🟢 1\u2007\u2007 A·fast']);
  assert(panel.includes('入口: 2001:db8::abcd\n')&&panel.includes('落地: 2001:db8:0:1::443\n'));
  assert(!/SECRET|sub\.invalid/.test(panel+calls.join()+logs.join()));

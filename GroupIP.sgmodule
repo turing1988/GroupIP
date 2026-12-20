@@ -2,7 +2,7 @@
 #!desc=显示各策略组的入口与落地 IP、位置、属性、运营商及落地纯净度。
 #!category=网络检测
 #!author=turing1988
-#!version=2.20.0
+#!version=2.20.1
 #!arguments=entry:1,isp:1,v6:1
 #!arguments-desc=entry=1 查询入口属性，isp=1 补查运营商，v6=1 优先向 IPQuery 查询公网 IPv6。缺失时由 ipaddress.you 补属性、ipwho.is 补城市和运营商。设为 0 关闭对应选项。
 
