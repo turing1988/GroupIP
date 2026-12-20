@@ -1,4 +1,4 @@
-// GroupIP 1.9.1 | Surge iOS | No routing changes. Only GET requests.
+// GroupIP 2.0.0 | Surge iOS | No routing changes. Only GET requests.
 // Set false to skip known direct routes. Dynamic groups may still use DIRECT.
 const includeDirect = true;
 const parallel = 4;
@@ -21,63 +21,43 @@ function bandOf(score) {
   if (!Number.isFinite(score) || score < 0 || score > 100) return 4;
   return bands.findIndex(b => score < b[0]);
 }
-// Approximate width in half-width characters. Never shorten an IP address.
-const budget = 46;
-const width = str => Array.from(str).reduce((n,c) => n + (/^[ -~]$/.test(c) ? 1 : 2),0);
-function shorten(s, limit) {
-  if (width(s) <= limit) return s;
-  if (limit < 3) return '';
-  let result = '';
-  for (const c of s) {
-    if (width(result) + width(c) > limit-2) break;
-    result += c;
-  }
-  return result.trimEnd() + '…';
+const divider = '────────────────────';
+function quality(score) {
+  const level = bandOf(score);
+  if(level === 4) return '⚪ 未评分';
+  return bands[level][1]+' '+['高','中等','较低','低'][level]+'（风险分 '+score+'/100）';
 }
-// U+2007 is a digit-width space. Only pad the display, never the address used in requests.
-const ipColumns = 15;
-function ipCell(ip) {
-  if (!literal(ip)) return ip;
-  return ip.padEnd(ipColumns, '\u2007');
+function organization(value) {
+  return clean(value).replace(/^运营商 /,'').replace(/\s+(AS\d+)$/, '（$1）') || '未知';
 }
-function addressLine(label, ip, place, network, suffix='') {
-  const base = label + '  ' + ipCell(ip);
-  const org = clean(network).replace(/^运营商 /,'').replace(/\bChina Telecom\b/i,'中国电信')
-    .replace(/\bChina Unicom\b/i,'中国联通').replace(/\bChina Mobile\b/i,'中国移动');
-  const room = budget + 3 - width((base + suffix).replace(/\u2007/g,' ')) - 2;
-  const loc = clean(cityByIP.get(ip) || place);
-  const space = room - width(loc) - 3;
-  const name = org.replace(/\s+AS\d+$/i,'');
-  const provider = width(org) <= space ? org : shorten(name,space);
-  return base + '  ' + [loc,provider].filter(Boolean).join(' · ') + suffix;
-}
-function entryLine(r) {
-  if (r.target === 'DIRECT') return '入口  直连，无代理入口';
-  const entry = clean(r.entry);
-  if (!entry) return '入口  未取得';
-  const dns = entry.endsWith('（DNS 候选）');
-  const suffix = dns ? ' [候选]' : entry.endsWith('（配置）') ? ' [配]' : '';
-  const first = entry.replace(/（(DNS 候选|配置|连接)）$/,'').split(' / ')[0];
-  const [ip,place,...rest] = first.split(' · ');
-  return addressLine('入口',ip,place,rest.join(' · '),suffix);
-}
-const plainName = name => clean(name).replace(/[🇦-🇿]{2}/gu,'').trim();
 function renderRow(r) {
-  const level = bandOf(r.score);
-  const badge = bands[level][1] + ' ' + (level === 4 ? '未评分' : r.score) + '  ';
-  const tags = [r.kind,r.origin].filter(Boolean).join(' ');
-  const tail = tags ? ' · ' + tags : '';
-  // Thin spaces leave room for node numbers in the title.
-  const fixed = badge+tail;
-  const room = Math.floor(budget-width(fixed)+(fixed.split(' ').length-1)*0.5);
-  const target = r.target !== r.group ? plainName(r.target).replace(/([一-龥]) +(?=\d)/g,'$1') : '';
-  const arrow = width(plainName(r.group)+target)+4 > room ? '→' : ' → ';
-  const left = room-width(arrow);
-  const group = shorten(plainName(r.group),target ? Math.max(6,left-Math.min(10,width(target))) : room);
-  const node = target ? arrow + shorten(target,left-width(group)) : '';
-  const exit = r.ip ? addressLine('落地',r.ip,r.place||'城市未知',r.network)
-    : '落地  ' + (r.error || (r.deferred ? '待下轮检测' : '本轮超时'));
-  return [badge+group+node+tail, entryLine(r), exit].join('\n');
+  const direct = r.target === 'DIRECT';
+  const label = name => clean(clean(name).replace(/[\u{1F1E6}-\u{1F1FF}]+/gu,'')) || '未命名';
+  const route = label(r.group)+(r.target !== r.group ? ' → '+label(r.target) : '');
+  const entry = clean(r.entry);
+  const source = entry.endsWith('（DNS 候选）') ? ' [候选]' : entry.endsWith('（配置）') ? ' [配]' : '';
+  const [address,place,...provider] = entry.replace(/（(DNS 候选|配置|连接)）$/,'').split(' / ')[0].split(' · ');
+  const ip = direct ? '' : literal(address);
+  const lines = ['◆策略: '+route];
+  if(ip) {
+    const same = ip === r.ip;
+    const location = cityByIP.get(ip) || (same && r.place) || place;
+    const org = provider.join(' · ');
+    lines.push('入口: '+ip+source, '位置: '+(location||'未知'),
+      '运营商: '+organization(same && (!org || org==='运营商 未知') ? r.network : org));
+  } else {
+    lines.push('入口: '+(direct ? '直连，无代理入口' : entry || '未取得'));
+  }
+  lines.push('');
+  if(r.ip) {
+    lines.push('落地 IP: '+r.ip, '位置: '+(cityByIP.get(r.ip)||r.place||'未知'),
+      '运营商: '+organization(r.network),
+      '属性: '+[r.kind||'类型未知',r.origin].filter(Boolean).join(' · '));
+  } else {
+    lines.push('落地 IP: '+(r.error || (r.deferred ? '待下轮检测' : '本轮超时')), '属性: 未知');
+  }
+  lines.push('纯净度: '+quality(r.score));
+  return lines.join('\n');
 }
 function displayRows(list) {
   const rank = r => bandOf(r.score) === 4 ? Infinity : r.score;
@@ -100,7 +80,7 @@ function end(message) {
   if (message) lines.push(message);
   const waiting = queue.filter(j => !j.url).length;
   if (waiting) lines.push('剩余 ' + waiting + ' 条线路，下次刷新优先检测');
-  if (rows.length) lines.push(displayRows(rows).join('\n\n'));
+  if (rows.length) lines.push(divider, displayRows(rows).join('\n'+divider+'\n'));
   const pending = queue.find(job => !job.ready);
   if (queue.length) {
     try { $persistentStore.write(String(pending ? pending.index : 0), cursorKey); } catch (_) {}
@@ -142,7 +122,7 @@ const cityNames = {
   'los angeles':'洛杉矶',la:'洛杉矶','san jose':'圣何塞','san francisco':'旧金山',
   'las vegas':'拉斯维加斯',seattle:'西雅图',dallas:'达拉斯',chicago:'芝加哥',
   'new york':'纽约','new york city':'纽约',miami:'迈阿密',ashburn:'阿什本',
-  portland:'波特兰',fremont:'弗里蒙特',santaClara:'圣克拉拉','santa clara':'圣克拉拉',
+  portland:'波特兰',fremont:'弗里蒙特','santaclara':'圣克拉拉','santa clara':'圣克拉拉',
   'hong kong':'香港',kowloon:'九龙',macau:'澳门',macao:'澳门',taipei:'台北',
   singapore:'新加坡',tokyo:'东京',osaka:'大阪',seoul:'首尔',busan:'釜山',
   london:'伦敦',frankfurt:'法兰克福','frankfurt am main':'法兰克福',amsterdam:'阿姆斯特丹',
@@ -157,13 +137,13 @@ function chineseCity(value) {
     (own(cityNames,name.toLowerCase()) ? cityNames[name.toLowerCase()] : '');
 }
 function locationOf(ip,data={}) {
-  const city = chineseCity(data.city);
-  if (city) return city;
-  let code = clean(data.countryCode || data.country_code).toUpperCase();
-  if (!/^[A-Z]{2}$/.test(code) || code === 'ZZ') {
-    try { code = clean($utils.geoip(ip)).toUpperCase(); } catch (_) {code = '';}
+  const city=chineseCity(data.city);
+  if(city) return city;
+  let code=clean(data.countryCode || data.country_code);
+  if(!code) {
+    try { code=clean($utils.geoip(ip)); } catch (_) {}
   }
-  return ({HK:'香港',MO:'澳门',SG:'新加坡'})[code] || '城市未知';
+  return ({HK:'香港',MO:'澳门',SG:'新加坡'})[code.toUpperCase()] || '城市未知';
 }
 function publicAddress(ip) {
   if (!ip || literal(ip)!==ip) return false;
@@ -177,7 +157,7 @@ function publicAddress(ip) {
 function lookupCity(ip) {
   return new Promise(resolve=>{
     try {
-      $httpClient.get({url:'https://ipwho.is/'+ip+'?lang=zh-CN&fields=success,country_code,country,city',
+      $httpClient.get({url:'https://ipwho.is/'+ip+'?lang=zh-CN&fields=success,country_code,country,region,city',
         timeout:2,'auto-redirect':false},(err,res,body)=>{
         if(res && +res.status===429) limited=true;
         try {
@@ -350,7 +330,7 @@ function parse(body){
   const n=d.fraudScore;
   const score=(typeof n==='number'||(typeof n==='string'&&/^\d+(\.\d+)?$/.test(n)))&&+n>=0&&+n<=100?+n:null;
   return {ip,score,place:locationOf(ip,d),
-    kind:d.isResidential===true?'住宅':d.isResidential===false?'非住宅':'',
+    kind:d.isResidential===true?'住宅':d.isHosting===true||d.isDatacenter===true||d.isDataCenter===true?'机房':d.isResidential===false?'非住宅（机房等）':'',
     origin:d.isBroadcast===true?'广播':d.isBroadcast===false?'原生':'',
     network:network(ip,d)};
 }

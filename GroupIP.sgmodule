@@ -1,8 +1,8 @@
 #!name=策略组入口与落地 · GroupIP
-#!desc=显示各策略组的入口与落地 IP、城市和运营商，按 IPPure 风险分从低到高排序。
+#!desc=显示各策略组的入口与落地 IP、位置、运营商、落地属性及纯净度。
 #!category=网络检测
 #!author=turing1988
-#!version=1.9.1
+#!version=2.0.0
 
 [Panel]
 GroupIP = title="策略组入口与落地",content="点按刷新 · 直连组也会访问 IPPure",script-name=GroupIPCheck,update-interval=900
