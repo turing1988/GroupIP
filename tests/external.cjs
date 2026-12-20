@@ -541,3 +541,46 @@ async function lookupBudgetTests(){
  assert.equal(finish,1200);
 }
 lookupBudgetTests().catch(e=>{console.error(e);process.exitCode=1});
+
+// Exercise real lookup functions under simulated, independent provider limits.
+async function cooldownTests(){
+ let now=Date.UTC(2026,0,1);
+ const store=new Map(), calls=[];
+ class Clock extends Date {static now(){return now;}}
+ const ip='2606:4700:4700::1111';
+ const base=src.split('// Panel entry point')[0];
+ function session(){
+   const c={Date:Clock,$argument:'v6=1&entry=1&isp=1',setTimeout:()=>{},
+     $persistentStore:{read:k=>store.get(k),write:(v,k)=>store.set(k,v)},
+     $httpClient:{get:(o,cb)=>{
+       const host=new URL(o.url).hostname;
+       calls.push(host);
+       const seconds={'ipwho.is':20,'api.ipquery.io':45,'ipaddress.you':90}[host];
+       cb(null,{status:429,headers:{'retry-after':String(seconds)}},'');
+     }}};
+   vm.runInNewContext(base,c);
+   return c;
+ }
+ const c=session();
+ assert.equal(c.retryDelay({'Retry-After':new Date(now+45000).toUTCString()}),45000);
+ assert.equal(c.retryDelay({}),60000);
+ assert.equal(c.retryDelay({'retry-after':'999999'}),3600000);
+ c.input=[{target:'One',entryIP:ip,ip,kind:'机房'}];
+ await vm.runInNewContext('rows=input;completeEntryTypes()',c);
+ assert.equal(calls.length,0);
+ async function check(){
+   calls.length=0;
+   const ctx=session();
+   ctx.input=[{target:'One',entryIP:ip,ip},{target:'Two',entryIP:ip,ip}];
+   await vm.runInNewContext('rows=input;queryIPv6()',ctx);
+   await vm.runInNewContext('Promise.all([completeEntryTypes(),completeCities()])',ctx);
+   return calls.slice().sort();
+ }
+ assert.deepEqual(await check(),['api.ipquery.io','ipaddress.you','ipwho.is']);
+ now+=19000;assert.deepEqual(await check(),[]);
+ now+=1000;assert.deepEqual(await check(),['ipwho.is']);
+ now+=25000;assert.deepEqual(await check(),['api.ipquery.io','ipwho.is']);
+ now+=45000;assert.deepEqual(await check(),['api.ipquery.io','ipaddress.you','ipwho.is']);
+ console.log('Independent cooldowns and same-IP checks passed');
+}
+cooldownTests().catch(e=>{console.error(e);process.exitCode=1});

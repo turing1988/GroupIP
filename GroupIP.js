@@ -1,4 +1,4 @@
-// GroupIP 2.22.5 | Surge iOS | No routing changes. Only GET requests.
+// GroupIP 2.22.6 | Surge iOS | No routing changes. Only GET requests.
 // Set false to skip known direct routes. Dynamic groups may still use DIRECT.
 const includeDirect = true;
 const lookupParallel = 4;
@@ -216,7 +216,7 @@ function end(message) {
   if (queue.length) {
     try { $persistentStore.write(String(pending ? pending.index : 0), cursorKey); } catch (_) {}
   }
-  if(missing) console.log('[GroupIP 2.22.5] 未匹配入口 '+missing);
+  if(missing) console.log('[GroupIP 2.22.6] 未匹配入口 '+missing);
   const highest = [3,2,1,0,4].find(i => counts[i]) ?? 4;
   const panel={
     title: headerDigits('出口 ' + count + '/' + rows.length + ' · 已评 ' + (count-counts[4]) + ' · ' + pad(now.getHours()) + ':' + pad(now.getMinutes())),
@@ -429,24 +429,35 @@ function getJSON(url,policy){
     });
   }).catch(()=>null),requestTimeout*1000+100,{error:'超时'});
 }
-// Keep existing on-device cache formats. Only write changed records.
+// Retry-After can be a delay in seconds or an HTTP date.
+function retryDelay(headers={},now=Date.now()){
+  const raw=headers['Retry-After']??headers['retry-after'];
+  const ms=/^\d+$/.test(raw)?Number(raw)*1000:Date.parse(raw)-now;
+  return Number.isFinite(ms)&&ms>=0?Math.min(3600000,Math.max(10000,ms)):60000;
+}
+// Accept the previous array-only provider cache. Each service has its own cooldown.
 function readCache(key,now){
-  let saved=stored(key);
-  if(Array.isArray(saved))saved={items:saved};
+  const raw=stored(key);
+  const saved=Array.isArray(raw)?{items:raw}:raw||{};
   const items=new Map();
-  for(const pair of Array.isArray(saved?.items)?saved.items:[]){
+  for(const pair of Array.isArray(saved.items)?saved.items:[]){
     if(!Array.isArray(pair))continue;
     const [ip,item]=pair;
-    if(item?.until>now&&item.until<=now+cacheTTL&&publicAddress(ip))items.set(ip,item);
+    if(item?.until>now&&item.until<=now+cacheTTL&&typeof ip==='string')items.set(ip,item);
   }
-  let dirty=false;
+  let dirty=false, pause=Math.min(now+3600000,Number(saved.pause)||0);
   return {
-    saved:saved||{},get:ip=>items.get(ip),
+    saved,
+    get:ip=>publicAddress(ip)?items.get(ip):undefined,
     put(ip,item){items.delete(ip);items.set(ip,item);dirty=true;},
-    save(meta,force=false){
-      if(!dirty&&!force)return;
-      const entries=[...items].slice(-256);
-      save(key,meta?{...meta,items:entries}:entries);
+    paused:()=>Date.now()<pause,
+    defer(reply){
+      const time=Date.now();
+      pause=Math.max(pause,time+retryDelay(reply.headers,time));
+      dirty=true;
+    },
+    save(meta={},force=false){
+      if(dirty||force)save(key,{...meta,pause,items:[...items].slice(-256)});
     }
   };
 }
@@ -454,7 +465,8 @@ async function completeEntryTypes(){
   if(!entryEnabled || finished) return;
   const unique=new Set();
   for(const row of rows){
-    if(row.target!=='DIRECT'&&publicAddress(row.entryIP))unique.add(row.entryIP);
+    const entry=row.entryIP;
+    if(row.target!=='DIRECT'&&publicAddress(entry)&&(entry!==row.ip||needsKind(row)))unique.add(entry);
     if(v6Supplement&&ipv6Public(row.ip)&&needsKind(row))unique.add(row.ip);
   }
   for(const ip of entryTypes.keys())unique.delete(ip);
@@ -463,25 +475,24 @@ async function completeEntryTypes(){
   const cache=readCache(typeCacheKey,now), {saved}=cache;
   const calls=Array.isArray(saved.calls)?saved.calls.filter(t=>Number.isFinite(t)&&t>now-60000&&t<=now):[];
   const previousCalls=calls.length;
-  let pause=Math.min(now+3600000,Number(saved.pause)||0);
   await pool([...unique],async ip=>{
     const labelInCache=cache.get(ip)?.label;
     if(validTypes.has(labelInCache))return entryTypes.set(ip,labelInCache);
     if(Date.now()>=started+47000)return;
-    if(Date.now()<pause||calls.length>=20)return entryTypes.set(ip,'限流，稍后重试');
+    if(cache.paused()||calls.length>=20)return entryTypes.set(ip,'限流，稍后重试');
     calls.push(Date.now());
     const reply=await getJSON('https://ipaddress.you/api/reputation/'+ip);
     if(finished)return;
     const d=reply?.data;
     if(reply?.status===429||d?.ip==='API Rate Limited'||d?.type==='API Rate Limited'){
-      const h=reply.headers;
-      pause=Date.now()+Math.min(3600,Math.max(10,Number(h['Retry-After']||h['retry-after'])||60))*1000;
+      cache.defer(reply);
+      return entryTypes.set(ip,'限流，稍后重试');
     }
     const label=reply?.status===200?classifyEntry(ip,d):'';
     if(label)cache.put(ip,{label,until:now+cacheTTL});
     entryTypes.set(ip,label||'查询未确认');
   });
-  cache.save({calls,pause},calls.length!==previousCalls);
+  cache.save({calls},calls.length!==previousCalls);
 }
 
 // Keep ISP names distinct from AS owners and bare AS numbers.
@@ -526,12 +537,11 @@ async function completeCities(){
     applyLookup(ip,cache.get(ip));
     return !cityByIP.has(ip)||!regionOf(ip)||(lookupISP&&!providers.has(ip));
   });
-  if(!ips.length)return;
-  let limited=false;
+  if(!ips.length||cache.paused())return;
   await pool(ips,async ip=>{
-    if(limited||Date.now()>=started+47000)return;
+    if(cache.paused()||Date.now()>=started+47000)return;
     const reply=await getJSON('https://ipwho.is/'+ip+'?lang=zh-CN&fields=ip,success,country_code,city,connection');
-    if(reply?.status===429)limited=true;
+    if(reply?.status===429)return cache.defer(reply);
     const d=reply?.data;
     if(finished||reply?.status!==200||d?.success!==true||(d.ip&&literal(d.ip)!==ip))return;
     const record={success:true,ip,country_code:countryCode(d),city:chineseCity(d.city)||cityByIP.get(ip),until:now+cacheTTL,
@@ -577,8 +587,7 @@ async function queryIPv6(){
   }
   if(!ips.size)return;
   const now=Date.now();
-  const cache=readCache(v6Key,now), {saved}=cache;
-  let pause=Math.min(now+60000,Number(saved.pause)||0);
+  const cache=readCache(v6Key,now);
   function use(ip,item){
     if(lookupISP&&item.isp)providers.set(ip,item.isp);
     if(entryEnabled&&validTypes.has(item.kind))entryTypes.set(ip,item.kind);
@@ -597,9 +606,9 @@ async function queryIPv6(){
         (!entryEnabled||validTypes.has(prior.kind));
       if(prior.refresh>now||(complete&&!needScore.has(ip)))return;
     }
-    if(Date.now()<pause||Date.now()>=started+38000)return;
+    if(cache.paused()||Date.now()>=started+38000)return;
     const reply=await getJSON('https://api.ipquery.io/'+ip+'?format=json');
-    if(reply?.status===429){pause=Date.now()+60000;return;}
+    if(reply?.status===429)return cache.defer(reply);
     const d=reply?.data;
     if(finished||reply?.status!==200||literal(d?.ip)!==ip)return;
     const item={
@@ -617,7 +626,7 @@ async function queryIPv6(){
     if(r.score==null&&scores.has(r.ip)){r.score=scores.get(r.ip);r.queryScore=true;}
     if(entryEnabled&&entryTypes.has(r.ip))r.kind=entryTypes.get(r.ip);
   }
-  cache.save({pause},pause>now&&pause!==saved.pause);
+  cache.save();
 }
 
 function entryCity(ip) {
