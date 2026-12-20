@@ -43,14 +43,14 @@ async function run(opt,legacy=false) {
  assert(!/SECRET|sub.test|dns.sample|POLICY::|192\.0\.2\.88/.test(panel+log.join('')));
  assert(!calls.some(o=>o.url.startsWith('http:')));
  if(!legacy) {
-   assert(panel.includes('A → N\n入口ＩＰ：192.0.2.1 [配]'));
-   assert(panel.includes('B → N\n入口ＩＰ：192.0.2.42\n'));
-   assert(panel.includes('Auto → N\n入口ＩＰ：192.0.2.1 [配]'));
+   assert(panel.includes('A → N\n入口　：192.0.2.1 [配]'));
+   assert(panel.includes('B → N\n入口　：192.0.2.42\n'));
+   assert(panel.includes('Auto → N\n入口　：192.0.2.1 [配]'));
    assert(panel.includes('外部节点重名'));
  }
  if(opt.includes('subscription=1')){
-   assert(panel.includes('D → P-1\n入口ＩＰ：192.0.2.5 [配]'));
-   assert(panel.includes('K → J\n入口ＩＰ：192.0.2.6 [配]'));
+   assert(panel.includes('D → P-1\n入口　：192.0.2.5 [配]'));
+   assert(panel.includes('K → J\n入口　：192.0.2.6 [配]'));
    assert.equal(calls.filter(o=>o.url.includes('token=')).length,1);
  }else assert(!calls.some(o=>o.url.includes('sub.test')));
  if(opt.includes('dns=1')) assert(panel.includes('8.8.4.4 [候选]'));
@@ -69,11 +69,60 @@ async function run(opt,legacy=false) {
  assert.equal(lines[0],'🟢 6/100  USA → LA');
  assert.equal(lines[5],'');
  assert.deepEqual(lines.slice(1).filter(Boolean).map(line=>line.split('：')[0]),
-   ['入口ＩＰ','位　　置','属　　性','运营商　','落地ＩＰ','位　　置','属　　性','运营商　']);
- assert.equal(lines[3],'属　　性：未知');
- assert.equal(lines[8],'属　　性：住宅 · 原生');
- assert.equal(context.renderRow({...row,ip:'192.0.2.2'}).split('\n')[3],lines[8]);
+   ['入口　','位置　','属性　','运营商','落地　','位置　','属性　','运营商']);
+ assert.equal(lines[3],'属性　：非公网地址');
+ assert.equal(lines[8],'属性　：住宅 · 原生');
+ assert.equal(context.renderRow({...row,ip:'192.0.2.2'}).split('\n')[3],lines[3]);
  assert.equal(context.quality(null),'⚪ 未评分');
  assert.equal(context.quality(0),'🟢 0/100');
  assert.equal(context.quality(100),'🔴 100/100');
 }
+
+// Mock the two independent entry providers. No network or real subscription.
+async function entryTests() {
+ const saved=new Map(), calls=[];
+ let mode='hosting';
+ const ctx={setTimeout:()=>{},$persistentStore:{read:k=>saved.get(k),write:(v,k)=>saved.set(k,v)},
+ $httpClient:{get:(opt,cb)=>{
+   const url=opt.url,primary=url.includes('cotoax');
+   const ip=decodeURIComponent(primary?url.split('ip=')[1]:url.split('/').pop());
+   calls.push(url);
+   assert.equal(opt['auto-redirect'],false);
+   if(mode==='fail')return cb('timeout');
+   if(mode==='rate')return cb(null,{status:429,headers:{'Retry-After':'60'}},'');
+   if(mode==='fallback'&&primary)return cb(null,{status:200},'{"ip":"API Rate Limited"}');
+   cb(null,{status:200},JSON.stringify(mode==='fallback'?{ip,connection_type:'residential'}:{ip,type:'Hosting'}));
+ }}};
+ const base=src.split('setTimeout(()=>end(')[0];
+ const scan=async (addresses,opt='entry=1')=>{
+   const c={...ctx,$argument:opt};
+   vm.runInNewContext(base,c);
+   c.input=addresses.map(ip=>({group:'G',target:'N',ip:'8.8.8.8',kind:'住宅',entry:ip+' · 深圳 · 运营商 A（连接）'}));
+   await vm.runInNewContext('rows=input;completeEntryTypes()',c);
+   return c.input.map(row=>c.renderRow(row).split('\n')[3]);
+ };
+ assert.deepEqual(await scan(['8.8.8.8','8.8.8.8']),['属性　：机房','属性　：机房']);
+ assert.equal(calls.length,1);
+ assert.deepEqual(await scan(['8.8.8.8']),['属性　：机房']);
+ assert.equal(calls.length,1);
+ assert.deepEqual(await scan(['1.1.1.1'],'entry=0'),['属性　：检测已关闭']);
+ await scan(['10.0.0.1','127.0.0.1','192.168.1.1','198.18.1.2','::1','fc00::1','2001:db8::1']);
+ assert.equal(calls.length,1);
+ mode='fallback';
+ assert.deepEqual(await scan(['1.1.1.1']),['属性　：住宅']);
+ assert.equal(calls.length,3);
+ mode='fail';
+ assert.deepEqual(await scan(['9.9.9.9']),['属性　：查询未确认']);
+ mode='rate';saved.clear();
+ await scan(['8.8.4.4']);
+ assert.deepEqual(await scan(['8.8.4.4']),['属性　：限流，稍后重试']);
+ saved.clear();calls.length=0;mode='hosting';
+ await scan(Array.from({length:12},(_,i)=>'8.8.8.'+(i+1)));
+ assert.equal(calls.filter(x=>x.includes('cotoax')).length,5);
+ assert.equal(calls.length,12);
+ const c={};vm.runInNewContext(base,c);
+ assert.equal(c.classifyEntry('1.1.1.1',{ip:'8.8.8.8',type:'Residential'}),'');
+ assert.equal(c.classifyEntry('2606:4700:4700::1111',{ip:'2606:4700:4700:0:0:0:0:1111',type:'Residential Proxy'}),'住宅 · 代理');
+ console.log('Entry checks passed');
+}
+entryTests().catch(e=>{console.error(e);process.exitCode=1});

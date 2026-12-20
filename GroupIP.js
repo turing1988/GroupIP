@@ -1,4 +1,4 @@
-// GroupIP 2.2.0 | Surge iOS | No routing changes. Only GET requests.
+// GroupIP 2.3.0 | Surge iOS | No routing changes. Only GET requests.
 // Set false to skip known direct routes. Dynamic groups may still use DIRECT.
 const includeDirect = true;
 const parallel = 4;
@@ -28,12 +28,12 @@ function quality(score) {
 function organization(value) {
   return clean(value).replace(/^运营商 /,'').replace(/\s+(AS\d+)$/, '（$1）') || '未知';
 }
-// Four full-width cells before each colon, independent of Latin font metrics.
+// Three left-aligned full-width cells before each colon, independent of Latin font metrics.
 function addressLines(side, address, location, attributes, provider) {
-  const lines=[side+'ＩＰ：'+address];
+  const lines=[side+'　：'+address];
   if (location !== undefined) {
-    lines.push('位　　置：'+(location||'城市未知'),
-      '属　　性：'+attributes, '运营商　：'+organization(provider));
+    lines.push('位置　：'+(location||'城市未知'),
+      '属性　：'+attributes, '运营商：'+organization(provider));
   }
   return lines;
 }
@@ -51,7 +51,7 @@ function renderRow(r) {
     const same = ip === r.ip;
     const location = cityByIP.get(ip) || (same && r.place) || place || '城市未知';
     const org = provider.join(' · ');
-    lines.push(...addressLines('入口',ip+source,location,same ? attributes : '未知',
+    lines.push(...addressLines('入口',ip+source,location,entryLabel(ip),
       same && (!org || org==='运营商 未知') ? r.network : org));
   } else {
     lines.push(...addressLines('入口',direct ? '直连，无代理入口' : entry || '未取得'));
@@ -95,7 +95,7 @@ function end(message) {
       const key=r.entry||r.error||'查询未完成';
       reasons.set(key,(reasons.get(key)||0)+1);
     }
-    console.log('[GroupIP 2.2] 外部节点名 '+external.size+'，入口缺失 '+failures.length+'，'+
+    console.log('[GroupIP 2.3] 外部节点名 '+external.size+'，入口缺失 '+failures.length+'，'+
       Array.from(reasons,([k,v])=>k+' × '+v).join('，'));
   }
   const highest = [3,2,1,0,4].find(i => counts[i]) ?? 4;
@@ -313,6 +313,110 @@ function publicAddress(ip) {
     !(a===192&&(b===168||(b===0&&(c===0||c===2)))) &&
     !(a===198&&(b===18||b===19||(b===51&&c===100))) && !(a===203&&b===0&&c===113);
 }
+// Separate from the exit score. Only submit the displayed public entry IP.
+const entryTypes = new Map();
+const entryEnabled = !options.includes('entry=0');
+const typeCacheKey = 'GroupIP_entry_types_v1';
+const typeLabels = new Map([
+  ['residential','住宅'],['residential proxy','住宅 · 代理'],
+  ['hosting','机房'],['datacenter','机房'],['data center','机房'],
+  ['mobile','移动网络'],['vpn','VPN'],['proxy','代理'],['tor','Tor'],['tor exit','Tor']
+]);
+function entryLabel(ip) {
+  if(!entryEnabled) return '检测已关闭';
+  return entryTypes.get(ip) || (publicAddress(ip)?'待检测':'非公网地址');
+}
+function canonical(ip) {
+  const s=literal(ip).toLowerCase();
+  if(!s.includes(':')) return s;
+  const [l,r='']=s.split('::');
+  const a=l?l.split(':'):[], b=r?r.split(':'):[];
+  return [...a,...Array(8-a.length-b.length).fill('0'),...b].map(v=>parseInt(v,16).toString(16)).join(':');
+}
+function classifyEntry(ip,data) {
+  if(!data || !canonical(ip) || canonical(data.ip||data.address)!==canonical(ip)) return '';
+  const raw=data.connection_type || data.connectionType || data.connection?.type ||
+    data.reputation?.connection_type || data.type || data.connection;
+  return typeLabels.get(clean(raw).toLowerCase().replace(/[_-]/g,' '))||'';
+}
+async function completeEntryTypes(){
+  if(!entryEnabled || finished) return;
+  const unique=new Map();
+  for(const row of rows) {
+    if(row.target==='DIRECT') continue;
+    const ip=literal(clean(row.entry).split(' · ')[0]);
+    if(!publicAddress(ip)) continue;
+    const key=canonical(ip);
+    if(!unique.has(key)) unique.set(key,new Set());
+    unique.get(key).add(ip);
+  }
+  if(!unique.size) return;
+  const now=Date.now(), deadline=now+4100;
+  let saved={};
+  try { saved=JSON.parse($persistentStore.read(typeCacheKey)||'{}')||{}; } catch(_) {}
+  const valid=new Set(typeLabels.values());
+  const cache=new Map((Array.isArray(saved.items)?saved.items:[]).filter(x=>
+    Array.isArray(x)&&publicAddress(x[0])&&valid.has(x[1]?.label)&&x[1].until>now&&x[1].until<=now+21600000));
+  const services=[
+    {url:'https://ip.cotoax.com/api/v2?ip=',limit:5},
+    {url:'https://ipaddress.you/api/reputation/',limit:20}
+  ];
+  for(const [i,svc] of services.entries()){
+    const prior=saved.calls?.[i];
+    svc.times=Array.isArray(prior)?prior.filter(t=>Number.isFinite(t)&&t>now-60000&&t<=now):[];
+    svc.pause=Math.min(now+3600000,Number(saved.pause?.[i])||0);
+  }
+  const pending=[];
+  function set(key,value){for(const ip of unique.get(key)) entryTypes.set(ip,value);}
+  for(const [key] of unique) {
+    if(cache.has(key)) set(key,cache.get(key).label);
+    else pending.push(key);
+  }
+  if(!pending.length) return;
+  function request(svc,ip) {
+    return new Promise(resolve=>{
+      try {
+        $httpClient.get({url:svc.url+encodeURIComponent(ip),timeout:2,'auto-redirect':false,'auto-cookie':false},
+          (err,res,body)=>{
+            let data;
+            try{data=JSON.parse(body);}catch(_){}
+            if(+res?.status===429 || data?.ip==='API Rate Limited' || data?.type==='API Rate Limited'){
+              const h=res?.headers||{};
+              const retry=Number(h['Retry-After']||h['retry-after'])||60;
+              svc.pause=Date.now()+Math.min(3600,Math.max(10,retry))*1000;
+            }
+            resolve(!err && +res?.status===200 ? classifyEntry(ip,data) : '');
+          });
+      } catch(_) {resolve('');}
+    });
+  }
+  let stopped=false;
+  await bounded(pool(pending,async key=>{
+    const ip=unique.get(key).values().next().value;
+    let tried=false;
+    for(const svc of services) {
+      const t=Date.now();
+      if(stopped||finished||t>=deadline) return;
+      if(t<svc.pause || svc.times.length>=20 || svc.times.filter(n=>n>t-10000).length>=svc.limit) continue;
+      svc.times.push(t);
+      tried=true;
+      const label=await bounded(request(svc,ip),Math.min(2050,deadline-t),'');
+      if(stopped||finished) return;
+      if(label) {
+        cache.set(key,{label,until:now+21600000});
+        set(key,label);
+        return;
+      }
+    }
+    set(key,tried?'查询未确认':'限流，稍后重试');
+  }),4200,null);
+  stopped=true;
+  try {
+    $persistentStore.write(JSON.stringify({items:[...cache].slice(-256),
+      calls:services.map(s=>s.times),pause:services.map(s=>s.pause)}),typeCacheKey);
+  } catch(_) {}
+}
+
 function lookupCity(ip) {
   return new Promise(resolve=>{
     try {
@@ -622,7 +726,7 @@ async function main(){
     await bounded(Promise.all(available), 1500, null);
     closed = true;
     await enrich().catch(()=>{});
-    await completeCities().catch(()=>{});
+    await Promise.all([completeCities().catch(()=>{}),completeEntryTypes().catch(()=>{})]);
     end();
   }
 }
