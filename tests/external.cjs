@@ -4,6 +4,12 @@ const src=fs.readFileSync('GroupIP.js','utf8');
 {
  const context={};
  vm.runInNewContext(src.split('setTimeout(()=>end(')[0],context);
+ context.parse('{"ip":"192.0.2.1","countryCode":"US"}');
+ assert.equal(context.position('192.0.2.1','圣克拉拉'),'美国·圣克拉拉');
+ assert.equal(context.position('192.0.2.1','城市未知'),'美国');
+ assert.equal(context.position('192.0.2.2','深圳'),'深圳');
+ context.parse('{"ip":"192.0.2.3","countryCode":"SG"}');
+ assert.equal(context.position('192.0.2.3','新加坡'),'新加坡');
  const row={group:'USA',target:'LA',score:6,ip:'192.0.2.1',kind:'住宅',origin:'原生',entryIP:'192.0.2.2'};
  const lines=context.renderRow(row).split('\n');
  assert.equal(lines[0],'🟢 6 USA→LA');
@@ -88,7 +94,7 @@ entryTests().catch(e=>{console.error(e);process.exitCode=1});
 async function providerTests(){
  const cache=new Map(), calls=[];
  async function run(mode,fail=false){
-  const c={$argument:mode,setTimeout:()=>{},$persistentStore:{read:k=>cache.get(k),write:(v,k)=>cache.set(k,v)},
+  const c={$argument:mode,$utils:{geoip:ip=>ip==='1.1.1.1'?'HK':'JP'},setTimeout:()=>{},$persistentStore:{read:k=>cache.get(k),write:(v,k)=>cache.set(k,v)},
    $httpClient:{get:(o,cb)=>{
      const ip=o.url.split('/')[3].split('?')[0];
      calls.push(ip);
@@ -112,7 +118,7 @@ async function providerTests(){
  assert((await run('isp=0')).includes('网络: 未获取'));
  assert.equal(calls.length,0);
  const panel=await run('isp=1');
- assert(panel.includes('网络: Access ISP\n\n落地: 8.8.8.8\n位置: 东京'));
+ assert(panel.includes('网络: Access ISP\n\n落地: 8.8.8.8\n位置: 日本·东京'));
  assert(panel.endsWith('网络: Transit ISP'));
  assert.equal(await run('isp=1'),panel);
  assert.equal(calls.length,2);
@@ -219,6 +225,7 @@ async function ipv6EnrichmentTests(){
           if(mode==='partial')return cb('timeout');
           const ip=url.split('/')[3].split('?')[0];
           return ok({ip:mode==='mismatch'?'2001:db8::4':ip===a?'2606:4700:4700:0:0:0:0:1111':b,
+            location:{country_code:ip===a?'US':'JP',city:ip===a?'San Francisco':'Tokyo'},
             isp:{isp:ip===a?'Entry ISP':'Exit ISP'},risk:{risk_score:0,is_datacenter:ip===b,is_mobile:ip===a}});
         }
         cb('timeout');
@@ -236,6 +243,7 @@ async function ipv6EnrichmentTests(){
   assert(full.output.startsWith('🟡 31 Z→one'));
   assert.equal(full.calls.filter(x=>x.includes('ipquery.io')).length,2);
   assert.equal(full.calls.length,4);
+  assert(full.output.includes('位置: 美国·旧金山')&&full.output.includes('位置: 日本·东京'));
   assert((await run(opt,'zero')).output.startsWith('🟢 0·Q Z→one'));
   const partial=await run(opt,'partial');
   assert(partial.calls.slice(2,4).every(url=>url.includes('ipquery.io')));
