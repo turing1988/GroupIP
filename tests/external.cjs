@@ -9,7 +9,7 @@ const src=fs.readFileSync('GroupIP.js','utf8');
  assert.equal(lines[0],'🟢 6 USA→LA');
  assert.equal(lines.length,10); assert.equal(lines[5],'');
  assert.deepEqual(lines.slice(1).filter(Boolean).map(line=>line.split(': ')[0]),
-   ['入口','位置','属性','ISP\u2002','落地','位置','属性','ISP\u2002']);
+   ['入口','位置','属性','网络','落地','位置','属性','网络']);
  assert.equal(lines[3],'属性: 非公网');
  assert.equal(lines[8],'属性: 住宅·原生');
  assert.equal(context.renderRow({...row,ip:'192.0.2.2'}).split('\n')[3],lines[3]);
@@ -105,15 +105,15 @@ async function providerTests(){
   assert(!/ASN|AS645|Parent Company|Entry|Exit/.test(panel));
   return panel;
  }
- assert((await run('isp=0')).includes('ISP\u2002: 未获取'));
+ assert((await run('isp=0')).includes('网络: 未获取'));
  assert.equal(calls.length,0);
  const panel=await run('isp=1');
- assert(panel.includes('ISP\u2002: Access ISP\n\n落地: 8.8.8.8\n位置: 东京'));
- assert(panel.endsWith('ISP\u2002: Transit ISP'));
+ assert(panel.includes('网络: Access ISP\n\n落地: 8.8.8.8\n位置: 东京'));
+ assert(panel.endsWith('网络: Transit ISP'));
  assert.equal(await run('isp=1'),panel);
  assert.equal(calls.length,2);
  cache.clear();
- assert((await run('isp=1',true)).endsWith('ISP\u2002: 未获取'));
+ assert((await run('isp=1',true)).endsWith('网络: 未获取'));
  console.log('ISP checks passed');
 }
 providerTests().catch(e=>{console.error(e);process.exitCode=1});

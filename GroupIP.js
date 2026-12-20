@@ -1,4 +1,4 @@
-// GroupIP 2.13.0 | Surge iOS | No routing changes. Only GET requests.
+// GroupIP 2.14.0 | Surge iOS | No routing changes. Only GET requests.
 // Set false to skip known direct routes. Dynamic groups may still use DIRECT.
 const includeDirect = true;
 const parallel = 4;
@@ -59,15 +59,15 @@ function shortDetail(text) {
     .replace('查询未确认','未确认').replace('限流，稍后重试','限流')
     .replace(/ · /g,'·');
 }
-// Two-em key column. Add an en space to the proportional Latin label.
+// Every label uses two Chinese characters.
 function field(key, value) {
-  return (key === 'ISP' ? 'ISP\u2002' : key) + ': ' + value;
+  return key + ': ' + value;
 }
 function addressLines(side, address, location, attributes, provider) {
   const lines=[field(side,shortDetail(address))];
   if (location !== undefined) {
     lines.push(field('位置',location||'城市未知'),
-      field('属性',shortDetail(attributes)),field('ISP',organization(provider)));
+      field('属性',shortDetail(attributes)),field('网络',organization(provider)));
   }
   return lines;
 }
@@ -120,7 +120,7 @@ function end(message) {
     try { $persistentStore.write(String(pending ? pending.index : 0), cursorKey); } catch (_) {}
   }
   const missing=queue.filter(r=>r.url && r.target!=='DIRECT'&&!r.entryIP).length;
-  if(missing) console.log('[GroupIP 2.13] 未匹配入口 '+missing);
+  if(missing) console.log('[GroupIP 2.14] 未匹配入口 '+missing);
   const highest = [3,2,1,0,4].find(i => counts[i]) ?? 4;
   $done({
     title: '出口 ' + count + '/' + rows.length + ' · 已评 ' + (rows.length-counts[4]) + ' · ' + pad(now.getHours()) + ':' + pad(now.getMinutes()),
