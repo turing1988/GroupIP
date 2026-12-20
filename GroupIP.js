@@ -1,8 +1,8 @@
-// GroupIP 2.0.0 | Surge iOS | No routing changes. Only GET requests.
+// GroupIP 2.1.0 | Surge iOS | No routing changes. Only GET requests.
 // Set false to skip known direct routes. Dynamic groups may still use DIRECT.
 const includeDirect = true;
 const parallel = 4;
-const stopStarting = Date.now() + 40500; // reserve time for the last probes and enrichment
+const stopStarting = Date.now() + 36500; // reserve time for the last probes and enrichment
 let closed = false;
 const cursorKey = 'GroupIP_cursor_v1';
 const own = (obj,k) => Object.prototype.hasOwnProperty.call(obj,k);
@@ -21,7 +21,6 @@ function bandOf(score) {
   if (!Number.isFinite(score) || score < 0 || score > 100) return 4;
   return bands.findIndex(b => score < b[0]);
 }
-const divider = '────────────────────';
 function quality(score) {
   const level = bandOf(score);
   if(level === 4) return '⚪ 未评分';
@@ -38,7 +37,7 @@ function renderRow(r) {
   const source = entry.endsWith('（DNS 候选）') ? ' [候选]' : entry.endsWith('（配置）') ? ' [配]' : '';
   const [address,place,...provider] = entry.replace(/（(DNS 候选|配置|连接)）$/,'').split(' / ')[0].split(' · ');
   const ip = direct ? '' : literal(address);
-  const lines = ['◆策略: '+route];
+  const lines = [route];
   if(ip) {
     const same = ip === r.ip;
     const location = cityByIP.get(ip) || (same && r.place) || place;
@@ -75,15 +74,25 @@ function end(message) {
   for (const r of rows) counts[bandOf(r.score)]++;
   const summary = counts.map((n,i) => n ? bands[i][1] + ' ' + n : '').filter(Boolean).join('   ');
   const lines = [];
-  if (summary) lines.push(summary + '   ·   纯净度从高到低');
+  if (summary) lines.push(summary);
   if (partial) lines.push('仅读到手选组 · 全组列表不可用');
   if (message) lines.push(message);
   const waiting = queue.filter(j => !j.url).length;
   if (waiting) lines.push('剩余 ' + waiting + ' 条线路，下次刷新优先检测');
-  if (rows.length) lines.push(divider, displayRows(rows).join('\n'+divider+'\n'));
+  if (rows.length) lines.push((lines.length?'\n':'')+displayRows(rows).join('\n\n'));
   const pending = queue.find(job => !job.ready);
   if (queue.length) {
     try { $persistentStore.write(String(pending ? pending.index : 0), cursorKey); } catch (_) {}
+  }
+  const failures=rows.filter(r=>r.target!=='DIRECT'&&!literal(clean(r.entry).split(' · ')[0]));
+  if(failures.length) {
+    const reasons=new Map();
+    for(const r of failures) {
+      const key=r.entry||r.error||'查询未完成';
+      reasons.set(key,(reasons.get(key)||0)+1);
+    }
+    console.log('[GroupIP 2.1] 外部节点名 '+external.size+'，入口缺失 '+failures.length+'，'+
+      Array.from(reasons,([k,v])=>k+' × '+v).join('，'));
   }
   const highest = [3,2,1,0,4].find(i => counts[i]) ?? 4;
   $done({
@@ -91,14 +100,160 @@ function end(message) {
     content: lines.join('\n'), icon: 'network', 'icon-color': bands[highest][3]
   });
 }
-function listGroups(){
+// Index external policies by group, never guess across equal names.
+const byIdentifier = new Map(), external = new Map(), sources = new Map(), downloads = new Map(), dnsTasks = new Map();
+const options = typeof $argument === 'string' ? $argument.split('&') : [];
+const allowSubscription = options.includes('subscription=1');
+const allowDoH = options.includes('dns=1');
+const unquote = s => clean(s).replace(/^"|"$/g,'');
+function indexExternal(data) {
+  for (const item of Array.isArray(data['external-policies']) ? data['external-policies'] : []) {
+    if (!item || !clean(item.name) || !clean(item.group)) continue;
+    if (!external.has(item.name)) external.set(item.name,[]);
+    external.get(item.name).push(item);
+    if(clean(item.identifier)) byIdentifier.set(item.identifier,item);
+  }
+}
+async function readGroups() {
+  const data = await local('/v1/profiles/section?name=Proxy%20Group');
+  const lines = Array.isArray(data.content) ? data.content : cleanLines(data.content);
+  for (const line of lines) {
+    if(typeof line !== 'string' || /^\s*[#;]/.test(line)) continue;
+    const pos=line.indexOf('=');
+    if(pos<1) continue;
+    const parts=line.slice(pos+1).match(/(?:[^,"]|"[^"]*")+/g)||[];
+    const attrs=new Map();
+    for(const part of parts) {
+      const i=part.indexOf('=');
+      if(i>0) attrs.set(part.slice(0,i).trim().toLowerCase(),unquote(part.slice(i+1)));
+    }
+    sources.set(unquote(line.slice(0,pos)),{
+      url:attrs.get('policy-path'), prefix:attrs.get('external-policy-name-prefix')||'',
+      includes:(attrs.get('include-other-group')||'').split(',').map(clean).filter(Boolean),
+      via:attrs.get('underlying-proxy'), modified:/underlying-proxy\s*=/i.test(attrs.get('external-policy-modifier')||'')
+    });
+  }
+}
+function cleanLines(body) { return typeof body==='string' ? body.split(/\r?\n/) : []; }
+function originFor(group,name,visited=new Set()) {
+  const root=!visited.size;
+  if(visited.has(group)||visited.size>=64) return null;
+  visited.add(group);
+  const source=sources.get(group);
+  const matches=external.get(name)||[];
+  const item=matches.find(x=>x.group===group);
+  if(item) return {item,source};
+  if(source) {
+    for(const child of source.includes) {
+      const hit=originFor(child,name,visited);
+      if(hit) return hit;
+    }
+    if(source.url && !matches.length) return {source};
+  }
+  if(root && matches.length===1 && !known.has(name))
+    return {item:matches[0],source:sources.get(matches[0].group)};
+  return null;
+}
+function readSubscription(body) {
+  const proxies=new Map();
+  if(typeof body!=='string'||body.length>4194304) return proxies;
+  let active=!/^\s*\[[^\]]+\]\s*$/m.test(body);
+  for(const line of cleanLines(body)) {
+    if(/^\s*\[/.test(line)) {active=/^\s*\[Proxy\]\s*$/i.test(line);continue;}
+    if(!active||/^\s*[#;]/.test(line)) continue;
+    const i=line.indexOf('=');
+    if(i<=0) continue;
+    const endpoint=fromLine(line.slice(i+1));
+    if(endpoint) proxies.set(unquote(line.slice(0,i)),endpoint);
+  }
+  return proxies;
+}
+function getText(url,timeout) {
   return new Promise(resolve=>{
-    setTimeout(()=>resolve([]),3500);
-    try{$httpAPI('GET','/v1/policies',{},data=>{
-      const names=data&&data['policy-groups'];
-      resolve(Array.isArray(names)?names.filter(x=>typeof x==='string'&&x):[]);
-    });}catch(_){resolve([]);}
+    try {
+      $httpClient.get({url,timeout,'auto-cookie':false,'auto-redirect':false},(err,res,body)=>
+        resolve(!err&&res&&+res.status===200?body:''));
+    } catch(_) {resolve('');}
   });
+}
+async function subscriptionHost(source,name) {
+  const url=source.url;
+  if(!allowSubscription || !/^https:\/\/[a-z0-9.-]+(?::\d+)?(?:[/?][^\s]*)?$/i.test(url)||/^https:\/\/masked[/?]/i.test(url)) return '';
+  if(!downloads.has(url)) downloads.set(url,getText(url,3).then(readSubscription));
+  const entries=await downloads.get(url);
+  const raw=source.prefix && name.startsWith(source.prefix) ? name.slice(source.prefix.length) : name;
+  const p=entries.get(raw);
+  if(!p) return '';
+  if(p.via && p.via!=='DIRECT') return endpoint(p.via);
+  return validHost(p.host);
+}
+function validHost(value) {
+  const host=literal(value)||clean(value).replace(/:\d+$/,'');
+  if(!host||/^masked$/i.test(host))return '';
+  return literal(host)||(/^[a-z0-9._-]+$/i.test(host)?host.toLowerCase().replace(/\.$/,''):'');
+}
+async function locate(row) {
+  const group=row.owner, name=row.target;
+  for(const key of row.path||[]) {
+    const via=sources.get(key)?.via;
+    if(via && via!=='DIRECT') return endpoint(via);
+  }
+  if(row.dynamic) {
+    const info=await bounded(local('/v1/policy_groups/select?group_name='+encodeURIComponent(name)),450,{});
+    const raw=clean(info.policy);
+    const selected=byIdentifier.get(raw)?.name||raw;
+    if(!selected || selected===name || /^POLICY::/.test(selected) || sources.has(selected) ||
+       /^(DIRECT|REJECT|DROP)$/i.test(selected)) return endpoint(name);
+    row.target=selected;
+    if(byIdentifier.has(raw)) row.owner=byIdentifier.get(raw).group;
+    row.dynamic=false;
+    return locate(row);
+  }
+  const match=originFor(group,name);
+  if(!match) {
+    if((external.get(name)||[]).length>1&&!known.has(name)) {row.reason='外部节点重名';return '';}
+    return endpoint(name);
+  }
+  const {item,source}=match;
+  row.reason='订阅未提供地址';
+  if(source?.via && source.via!=='DIRECT') return endpoint(source.via);
+  if(source?.modified) {row.reason='链式代理入口未知';return '';}
+  // Some builds expose a server field or accept the opaque ID in detail.
+  // Neither is required by Surge. Never decode an opaque identifier.
+  const host=validHost(item?.server||item?.serverAddress||item?.host) ||
+    (item?.identifier ? await endpoint(item.identifier) : '');
+  if(host) return host;
+  if(source?.url && !finished) {
+    row.reason=allowSubscription?'订阅不可读或未匹配':'已关闭订阅补查';
+    row.source=source;
+  }
+  return '';
+}
+// Opt-in only: DNS queries disclose the node hostname to the resolver.
+async function resolveCandidate(host) {
+  if(!allowDoH || !host.includes('.') || /\.(local|internal|lan|localhost|home|test|invalid|example|arpa)$/i.test(host)) return '';
+  if(!dnsTasks.has(host)) dnsTasks.set(host,(async()=>{
+    for(const type of [1,28]) {
+      if(finished) break;
+      try {
+        const data=JSON.parse(await getText('https://dns.google/resolve?name='+encodeURIComponent(host)+'&type='+type,2));
+        if(data.Status!==0 || !Array.isArray(data.Answer)) continue;
+        const hit=data.Answer.find(a=>a.type===type&&publicAddress(literal(a.data)));
+        if(hit) return literal(hit.data);
+      } catch(_) {}
+    }
+    return '';
+  })());
+  return dnsTasks.get(host);
+}
+
+async function listGroups(){
+  let data=await bounded(local('/v1/policies?include_external=true'),1500,{});
+  indexExternal(data);
+  if(!Array.isArray(data['policy-groups']) || !data['policy-groups'].length)
+    data=await bounded(local('/v1/policies'),1500,{});
+  const names=data['policy-groups'];
+  return Array.isArray(names)?names.filter(x=>typeof x==='string'&&x):[];
 }
 // Local only. Never log or send proxy definitions, hostnames or DNS cache.
 function local(path){
@@ -232,11 +387,11 @@ async function readProxies(){
   }
 }
 async function endpoint(name,seen=new Set()){
-  if(closed||finished||!name||seen.has(name)||seen.size>=10)return '';
+  if(finished||!name||seen.has(name)||seen.size>=10)return '';
   seen.add(name);
   let p=known.get(name);
   if(!p){
-    if(!detailCache.has(name))detailCache.set(name,local('/v1/policies/detail?policy_name='+encodeURIComponent(name)).then(d=>{
+    if(!detailCache.has(name))detailCache.set(name,bounded(local('/v1/policies/detail?policy_name='+encodeURIComponent(name)),700,{}).then(d=>{
       const a=typeof d.policy==='object'&&d.policy?d.policy:d;
       let line=clean(a.line||a.descriptor||a['policy-descriptor']);
       if(line.startsWith(name+' ')||line.startsWith(name+'='))line=line.slice(line.indexOf('=')+1).trim();
@@ -245,9 +400,7 @@ async function endpoint(name,seen=new Set()){
     p=await detailCache.get(name);
   }
   if(p.via&&p.via!=='DIRECT')return endpoint(p.via,seen);
-  const host=literal(p.host)||clean(p.host).replace(/:\d+$/,'');
-  if(!host||host==='masked')return '';
-  return literal(host)||(/^[a-z0-9._-]+$/i.test(host)?host.toLowerCase().replace(/\.$/,''):'');
+  return validHost(p.host);
 }
 // Scan once for all requested hosts. Do not mistake resolver IPs for answers.
 function dnsIndex(data, hosts) {
@@ -287,26 +440,66 @@ const bounded = (task, ms, fallback) => Promise.race([
   task.catch(() => fallback), new Promise(resolve => setTimeout(() => resolve(fallback), ms))
 ]);
 
+async function pool(items,run) {
+  let i=0;
+  await Promise.all(Array.from({length:Math.min(parallel,items.length)},async()=>{
+    while(!finished && i<items.length) await run(items[i++]);
+  }));
+}
+function peerOf(rec) {
+  return literal(rec.proxyServerAddress) || literal(rec.proxyAddress) || literal(rec.proxyRemoteAddress);
+}
 async function enrich() {
   const active = queue.filter(j => j.url && j.rows[0].target !== 'DIRECT');
   if (!active.length) return;
-  const hosts = new Set(active.map(j => j.rows[0].host).filter(h => h && !literal(h)));
+
   const urls = new Set(active.map(j => j.url));
   const byURL = new Map();
   // Bound each source independently so a stalled DNS read cannot discard peers.
   const recent = bounded(local('/v1/requests/recent'), 1600, {});
-  const cache = hosts.size ? bounded(local('/v1/dns'), 1600, {}) : {};
-  const [history, dns] = await Promise.all([recent, cache]);
+  const history=await recent;
   const records = Array.isArray(history) ? history : history.requests;
   if (Array.isArray(records)) {
     for (const rec of records) {
       if (rec && urls.has(rec.url)) byURL.set(rec.url, rec);
     }
   }
+  // A dynamic group can use a different node for every request.
+  // Use only this probe's record, never the first or fastest member.
+  await bounded(pool(active,async job=>{
+    const row=job.rows[0], rec=byURL.get(job.url)||{};
+    if(!row.dynamic || row.host) return;
+    const raw=clean(rec.finalPolicy || rec.policyName || rec.policy);
+    const selected=byIdentifier.get(raw)?.name||raw;
+    if(!selected || selected===row.owner || selected==='DIRECT' || sources.has(selected) ||
+       !(external.has(selected)||known.has(selected))) return;
+    row.target=selected;
+    if(byIdentifier.has(raw)) row.owner=byIdentifier.get(raw).group;
+    row.dynamic=false;
+    if(peerOf(rec)) return;
+    const host=await locate(row);
+    if(!finished && host) {
+      row.host=host;
+      if(literal(host)) row.entry=describe(host)+'（配置）';
+    }
+  }),1800,null);
+  // Only fetch missing addresses. Never follow redirects or store the subscription.
+  if(allowSubscription) await bounded(pool(active,async job=>{
+    const first=job.rows[0];
+    if(first.host || !first.source || peerOf(byURL.get(job.url)||{})) return;
+    const host=await subscriptionHost(first.source,first.target);
+    if(!host || finished) return;
+    for(const row of job.rows) {
+      row.host=host;
+      if(literal(host)) row.entry=describe(host)+'（配置）';
+    }
+  }),3400,null);
+  const hosts = new Set(active.map(j => j.rows[0].host).filter(h => h && !literal(h)));
+  const dns=hosts.size ? await bounded(local('/v1/dns'),1200,{}) : {};
   const candidates = hosts.size ? dnsIndex(dns, hosts) : new Map();
   for (const job of active) {
     const rec = byURL.get(job.url) || {};
-    const peer = literal(rec.proxyServerAddress) || literal(rec.proxyAddress) || literal(rec.proxyRemoteAddress);
+    const peer = peerOf(rec);
     const host = job.rows[0].host;
     let entry;
     if (peer) entry = describe(peer) + '（连接）';
@@ -317,10 +510,19 @@ async function enrich() {
       else if (ips.size) {
         const sample = Array.from(ips).slice(0, 3).map(describe);
         entry = sample.join(' / ') + (ips.size > 3 ? ' 等' + ips.size + '个' : '') + '（DNS 候选）';
-      } else entry = '域名无可用缓存';
+      } else entry = allowDoH?'域名未解析':'域名无可用缓存';
+    } else if(!host) {
+      const row=job.rows[0];
+      entry='未取得（'+(row.reason||(row.dynamic?'策略组未返回实际节点':'无可用节点地址'))+'）';
     }
     if (entry) for (const row of job.rows) row.entry = entry;
   }
+  if(allowDoH) await bounded(pool(active,async job=>{
+    const row=job.rows[0];
+    if(row.entry!=='域名未解析') return;
+    const ip=await resolveCandidate(row.host);
+    if(ip&&!finished) for(const r of job.rows) r.entry=describe(ip)+'（DNS 候选）';
+  }),2600,null);
 }
 function parse(body){
   let d;
@@ -363,14 +565,16 @@ function scheduleLookup(job) {
   const slot = lane++ % available.length;
   available[slot] = available[slot].then(async () => {
     if (finished || closed) return;
-    const host = await endpoint(job.rows[0].target);
+    const first=job.rows[0];
+    const host = await locate(first);
+    for(const row of job.rows) row.reason=first.reason;
     if (!host || closed || finished) return;
     const entry = literal(host) ? describe(host) + '（配置）' : '';
     for (const row of job.rows) Object.assign(row, {host, entry});
   }).catch(() => {});
 }
 async function main(){
-  const localProfiles=bounded(readProxies(), 1000, null);
+  const localProfiles=bounded(Promise.all([readProxies(),readGroups()]),1200,null);
   const names=await listGroups();
   await localProfiles;
   let decisions={},groups={};
@@ -387,7 +591,13 @@ async function main(){
       seen.add(target);
       target=decisions[target];
     }
-    const row={group,target};rows.push(row);
+    const identified=byIdentifier.get(target);
+    if(identified) target=identified.name;
+    if(/^POLICY::/.test(target)) target=group;
+    const path=Array.from(seen);
+    const owner=identified?.group||(all.has(target)?target:path[path.length-1]||group);
+    const row={group,target,owner,path:path.includes(owner)?path:path.concat(owner),dynamic:all.has(target)};
+    rows.push(row);
     if(seen.has(target)){row.error='循环引用';continue;}
     if(/^(REJECT(?:-.*)?|DROP)$/i.test(target)){row.error='拒绝策略';continue;}
     if(!includeDirect&&/^DIRECT$/i.test(target)){row.error='已跳过直连';continue;}
@@ -395,7 +605,7 @@ async function main(){
     // may belong to separate subscriptions. Always probe through a group.
     const fixed=seen.size>0 && !all.has(target) && (target==="DIRECT" || !partial);
     const last=Array.from(seen).pop();
-    const key=fixed?JSON.stringify(['select',target==='DIRECT'?'':last,target]):JSON.stringify(['group',group]);
+    const key=fixed && !row.path.some(g=>sources.get(g)?.via)?JSON.stringify(['select',target==='DIRECT'?'':last,target]):JSON.stringify(['group',group]);
     if(!jobs.has(key))jobs.set(key,{policy:group,rows:[],index:jobs.size});
     jobs.get(key).rows.push(row);
   }
@@ -405,7 +615,7 @@ async function main(){
   if(offset>0&&offset<queue.length)queue=queue.slice(offset).concat(queue.slice(0,offset));
   await Promise.all(Array.from({length:Math.min(parallel,queue.length)},worker));
   if(!finished){
-    await bounded(Promise.all(available), 800, null);
+    await bounded(Promise.all(available), 1500, null);
     closed = true;
     await enrich().catch(()=>{});
     await completeCities().catch(()=>{});
