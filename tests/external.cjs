@@ -3,7 +3,7 @@ const src=fs.readFileSync('GroupIP.js','utf8');
 // Panel layout and attribution when entry and exit differ.
 {
  const context={};
- vm.runInNewContext(src.split('setTimeout(()=>end(')[0],context);
+ vm.runInNewContext(src.split('// Panel entry point')[0],context);
  context.parse('{"ip":"192.0.2.1","countryCode":"US"}');
  assert.equal(context.position('192.0.2.1','圣克拉拉'),'美国·圣克拉拉');
  assert.equal(context.position('192.0.2.1','城市未知'),'美国');
@@ -34,7 +34,7 @@ const src=fs.readFileSync('GroupIP.js','utf8');
  let output;
  const ctx={$done:r=>output=r, input:[0,19,20,39,40,69,70,100,null].map(score=>({group:'G',target:'N',ip:'192.0.2.1',score}))};
  ctx.input.push({group:'Failed',target:'N',error:'超时'});
- vm.runInNewContext(src.split('setTimeout(()=>end(')[0],ctx);
+ vm.runInNewContext(src.split('// Panel entry point')[0],ctx);
  vm.runInNewContext('rows=input;end()',ctx);
  assert(output.content.startsWith('纯净度 🟢 2 🟡 2 🟠 2 🔴 2 ⚪ ? 1 ⚪ - 1\n\n'));
  assert(output.title.includes('出口 9/10 · 已评 8'));
@@ -42,7 +42,7 @@ const src=fs.readFileSync('GroupIP.js','utf8');
 {
  let output;
  const ctx={$done:r=>output=r};
- vm.runInNewContext(src.split('setTimeout(()=>end(')[0],ctx);
+ vm.runInNewContext(src.split('// Panel entry point')[0],ctx);
  vm.runInNewContext("rows=[{group:'G',target:'N',error:'超时'}];end()",ctx);
  assert(output.content.startsWith('纯净度 ⚪ - 1\n\n'));
 }
@@ -60,7 +60,7 @@ async function entryTests() {
    if(mode==='rate')return cb(null,{status:429,headers:{'Retry-After':'60'}},'');
    cb(null,{status:200},JSON.stringify(mode==='fallback'?{ip,connection_type:'residential'}:{ip,type:'Hosting'}));
  }}};
- const base=src.split('setTimeout(()=>end(')[0];
+ const base=src.split('// Panel entry point')[0];
  const scan=async (addresses,opt='entry=1')=>{
    const c={...ctx,$argument:opt};
    vm.runInNewContext(base,c);
@@ -93,7 +93,7 @@ async function entryTests() {
 }
 entryTests().catch(e=>{console.error(e);process.exitCode=1});
 {
- const c={};vm.runInNewContext(src.split('setTimeout(()=>end(')[0],c);
+ const c={};vm.runInNewContext(src.split('// Panel entry point')[0],c);
  const group='非常长的自动选择策略组香港01',target='洛杉矶美国高速解锁节点专用线路07',ip='2606:4700:4700:abcd:1234:5678:9abc:ffff';
  const row={group,target,ip,score:0,network:'运营商 Example International Telecommunication Network, Inc. AS64500'};
  const panel=c.renderRow(row);
@@ -118,7 +118,7 @@ async function providerTests(){
      cb(null,{status:200},JSON.stringify({success:true,ip,city:'伦敦',
        connection:{isp:ip==='1.1.1.1'?'Access ISP':'Transit ISP',org:'Parent Company',asn:64501}}));
    }}};
-  vm.runInNewContext(src.split('setTimeout(()=>end(')[0],c);
+  vm.runInNewContext(src.split('// Panel entry point')[0],c);
   vm.runInNewContext("cityByIP.set('1.1.1.1','香港')",c);
   c.row={group:'A',target:'A1',ip:'8.8.8.8',place:'东京',network:'运营商 Exit AS64512',
     entryIP:'1.1.1.1'};
@@ -279,7 +279,7 @@ ipv6EnrichmentTests().catch(e=>{console.error(e);process.exitCode=1});
 
 async function timeoutTests(){
   const c={setTimeout:()=>{}};
-  vm.runInNewContext(src.split('setTimeout(()=>end(')[0],c);
+  vm.runInNewContext(src.split('// Panel entry point')[0],c);
   for(const err of ['timeout','ERR_CONNECTION_TIMED_OUT','连接超时',{code:-1001},{message:'The request timed out.'}]){
     c.$httpClient={get:(o,cb)=>cb(err)};
     const result=await c.probe('UK','test');
@@ -294,3 +294,98 @@ async function timeoutTests(){
   assert.equal((await c.probe('UK','test')).error,'超时');
 }
 timeoutTests().catch(e=>{console.error(e);process.exitCode=1});
+
+async function parallelTests(){
+  const names=Array.from({length:25},(_,i)=>'group'+i);
+  for(const [argument,limit] of [['',8],['parallel=1',1],['isp=1&parallel=3',3],['parallel=99',16],['parallel=0',8]]){
+    const pending=[],seen=new Set();
+    let output,peak=0;
+    const ctx={setTimeout:()=>{},$argument:argument,
+      $surge:{selectGroupDetails:()=>({decisions:Object.fromEntries(names.map(n=>[n,'Node']))})},
+      $httpAPI:(m,p,b,cb)=>cb(p.includes('policies?')?{'policy-groups':names}:{}),
+      $httpClient:{get:(o,cb)=>{
+        seen.add(o.url);
+        pending.push(()=>cb(null,{status:200},JSON.stringify({ip:'192.0.2.1',fraudScore:1})));
+        peak=Math.max(peak,pending.length);
+      }},$done:o=>output=o.content};
+    vm.runInNewContext(src,ctx);
+    await new Promise(setImmediate);
+    assert.equal(pending.length,limit);
+    // Finish the newest request first. A slow first group must not block refills.
+    while(pending.length){
+      pending.pop()();
+      await new Promise(setImmediate);
+      if(seen.size<names.length)assert.equal(pending.length,limit);
+    }
+    assert.equal(peak,limit);
+    assert.equal(seen.size,names.length);
+    assert.deepEqual(output.match(/group\d+/g),names);
+  }
+  console.log('Concurrent group checks passed');
+}
+
+async function cacheTests(){
+  const ip='2606:4700:4700::1111', saved=new Map();
+  let now=Date.now(),calls=0,writes=0;
+  class Clock extends Date {static now(){return now;}}
+  async function refresh(score){
+    const ctx={Date:Clock,setTimeout:()=>{},$argument:'v6=1&entry=1&isp=1',
+      input:[{ip,score},{ip,score}],
+      $persistentStore:{read:k=>saved.get(k),write:(v,k)=>{writes++;saved.set(k,v);}},
+      $httpClient:{get:(o,cb)=>{
+        calls++;
+        cb(null,{status:200},JSON.stringify({ip,location:{country_code:'US',city:'San Francisco'},
+          isp:{isp:'Example'},risk:{risk_score:0,is_datacenter:true}}));
+      }}};
+    vm.runInNewContext(src.split('// Panel entry point')[0],ctx);
+    await vm.runInNewContext('rows=input;queryIPv6()',ctx);
+    return ctx.input[0];
+  }
+  assert.equal((await refresh(13)).score,13);
+  now+=16*60000;
+  assert.equal((await refresh(14)).score,14);
+  assert.equal(calls,1);assert.equal(writes,1);
+  assert.equal((await refresh(null)).score,0);
+  assert.equal(calls,2);
+  assert.equal((await refresh(null)).queryScore,true);
+  assert.equal(calls,2);assert.equal(writes,2);
+  now+=7*3600000;
+  await refresh(15);assert.equal(calls,3);
+  console.log('IPv6 cache checks passed');
+}
+Promise.all([parallelTests(),cacheTests()]).catch(e=>{console.error(e);process.exitCode=1});
+
+async function refreshTests(){
+  let now=1000,requests=0,localCalls=0;
+  const store=new Map();
+  class Clock extends Date {static now(){return now;}}
+  async function run(argument,trigger='auto-interval'){
+    let output;
+    const ctx={Date:Clock,$trigger:trigger,$argument:argument,setTimeout:()=>{},
+      $persistentStore:{read:k=>store.get(k),write:(v,k)=>store.set(k,v)},
+      $surge:{selectGroupDetails:()=>({decisions:{G:'DIRECT'}})},
+      $httpAPI:(m,p,b,cb)=>{localCalls++;cb(p.includes('policies?')?{'policy-groups':['G']}:{});},
+      $httpClient:{get:(o,cb)=>{requests++;cb(null,{status:200},'{"ip":"192.0.2.1","fraudScore":0}');}},
+      $done:o=>output=o};
+    vm.runInNewContext(src,ctx);
+    await new Promise(setImmediate);
+    assert(output);
+    return output.content;
+  }
+  for(const opt of ['','refresh=0','refresh=1','refresh=1.5','refresh=-2','refresh=bad'])await run(opt);
+  assert.equal(requests,0);assert.equal(localCalls,0);
+  const content=await run('refresh=0','button');
+  assert.equal(requests,1);
+  now+=119999;
+  assert.equal(await run('refresh=2'),content);
+  assert.equal(requests,1);
+  now++;
+  await run('refresh=2');assert.equal(requests,2);
+  await run('refresh=2','button');assert.equal(requests,3);
+  now+=86400000;
+  await run('refresh=0');assert.equal(requests,3);
+  store.clear();
+  await run('refresh=15');assert.equal(requests,4);
+  console.log('Refresh interval checks passed');
+}
+refreshTests().catch(e=>{console.error(e);process.exitCode=1});

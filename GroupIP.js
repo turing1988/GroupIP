@@ -1,9 +1,32 @@
-// GroupIP 2.20.1 | Surge iOS | No routing changes. Only GET requests.
+// GroupIP 2.21.0 | Surge iOS | No routing changes. Only GET requests.
 // Set false to skip known direct routes. Dynamic groups may still use DIRECT.
 const includeDirect = true;
-const parallel = 4;
+const lookupParallel = 4;
+const options=typeof $argument==='string'?$argument.split('&'):[];
+function integerOption(name){
+  const prefix=name+'=';
+  const raw=options.find(x=>x.startsWith(prefix))?.slice(prefix.length);
+  return /^\d+$/.test(raw)?Number(raw):0;
+}
+const requested=integerOption('parallel');
+const groupParallel=Number.isInteger(requested)&&requested>0?Math.min(requested,16):8;
 const cacheTTL = 6*60*60*1000;
 const requestTimeout=8;
+const scriptTimeout=60;
+const refreshMinutes=integerOption('refresh');
+const autoMs=Number.isSafeInteger(refreshMinutes*60000)&&refreshMinutes*60>scriptTimeout
+  ?refreshMinutes*60000:0;
+const panelKey='GroupIP_lastPanel_v1';
+const isPanel=typeof $trigger!=='undefined'&&($trigger==='button'||$trigger==='auto-interval');
+function previousPanel(){
+  if(!isPanel||$trigger!=='auto-interval')return null;
+  let last;
+  try{last=JSON.parse($persistentStore.read(panelKey)||'null');}catch(_){}
+  const age=Date.now()-last?.time;
+  if(autoMs&&(!Number.isFinite(age)||age<0||age>=autoMs))return null;
+  if(last?.panel?.title&&typeof last.panel.content==='string')return last.panel;
+  return {title:'策略组入口与落地',content:'点按刷新 · 直连组也会访问 IPPure',icon:'network'};
+}
 const started=Date.now();
 const stopStarting = started + 27000; // reserve time for the last probes and enrichment
 let closed = false;
@@ -108,11 +131,15 @@ function end(message) {
   finished = true;
   for (const row of queue) if (!row.url) row.deferred = true;
   const now = new Date();
-  const count = rows.filter(r => r.ip).length;
   const counts = bands.map(() => 0);
-  let timeouts=0;
+  let count=0, timeouts=0, width=3;
   for (const r of rows) {
-    if (r.ip) counts[bandOf(r.score)]++;
+    if (r.ip) {
+      count++;
+      const level=bandOf(r.score);
+      counts[level]++;
+      if(level!==4)width=Math.max(width,String(r.score).length);
+    }
     else if (isTimeout(r)) timeouts++;
   }
   const lines = [];
@@ -124,23 +151,25 @@ function end(message) {
   if (message) lines.push(message);
   const waiting = queue.filter(j => !j.url).length;
   if (waiting) lines.push('待测 '+waiting+' 条');
-  const width=rows.reduce((w,r)=>bandOf(r.score)===4?w:Math.max(w,String(r.score).length),3);
   if (rows.length) lines.push((lines.length?'\n':'')+rows.map(r=>renderRow(r,width)).join('\n\n'));
   const pending = queue.find(job => !job.ready);
   if (queue.length) {
     try { $persistentStore.write(String(pending ? pending.index : 0), cursorKey); } catch (_) {}
   }
   const missing=queue.filter(r=>r.url && r.target!=='DIRECT'&&!r.entryIP).length;
-  if(missing) console.log('[GroupIP 2.20.1] 未匹配入口 '+missing);
+  if(missing) console.log('[GroupIP 2.21.0] 未匹配入口 '+missing);
   const highest = [3,2,1,0,4].find(i => counts[i]) ?? 4;
-  $done({
+  const panel={
     title: '出口 ' + count + '/' + rows.length + ' · 已评 ' + (count-counts[4]) + ' · ' + pad(now.getHours()) + ':' + pad(now.getMinutes()),
     content: lines.join('\n'), icon: 'network', 'icon-color': bands[highest][3]
-  });
+  };
+  if(isPanel){
+    try{$persistentStore.write(JSON.stringify({time:Date.now(),panel}),panelKey);}catch(_){}
+  }
+  $done(panel);
 }
 // External identifiers are only used to display the selected node name.
 const byIdentifier=new Map(), external=new Set();
-const options=typeof $argument==='string'?$argument.split('&'):[];
 function indexExternal(data) {
   for (const item of Array.isArray(data['external-policies']) ? data['external-policies'] : []) {
     if (!item || !clean(item.name) || !clean(item.group)) continue;
@@ -329,6 +358,28 @@ function getJSON(url,policy){
     });
   }).catch(()=>null),requestTimeout*1000+100,{error:'超时'});
 }
+// Keep existing on-device cache formats. Only write changed records.
+function readCache(key,now){
+  let saved;
+  try{saved=JSON.parse($persistentStore.read(key)||'{}');}catch(_){}
+  if(Array.isArray(saved))saved={items:saved};
+  const items=new Map();
+  for(const pair of Array.isArray(saved?.items)?saved.items:[]){
+    if(!Array.isArray(pair))continue;
+    const [ip,item]=pair;
+    if(item?.until>now&&item.until<=now+cacheTTL&&publicAddress(ip))items.set(ip,item);
+  }
+  let dirty=false;
+  return {
+    saved:saved||{},get:ip=>items.get(ip),
+    put(ip,item){items.delete(ip);items.set(ip,item);dirty=true;},
+    save(meta,force=false){
+      if(!dirty&&!force)return;
+      const entries=[...items].slice(-256);
+      try{$persistentStore.write(JSON.stringify(meta?{...meta,items:entries}:entries),key);}catch(_){}
+    }
+  };
+}
 async function completeEntryTypes(){
   if(!entryEnabled || finished) return;
   const unique=new Set();
@@ -338,15 +389,14 @@ async function completeEntryTypes(){
   }
   if(!unique.size)return;
   const now=Date.now();
-  let saved={};
-  try{saved=JSON.parse($persistentStore.read(typeCacheKey)||'{}')||{};}catch(_){}
-  const cache=new Map((Array.isArray(saved.items)?saved.items:[]).filter(x=>
-    Array.isArray(x)&&publicAddress(x[0])&&validTypes.has(x[1]?.label)&&x[1].until>now&&x[1].until<=now+cacheTTL));
+  const cache=readCache(typeCacheKey,now), {saved}=cache;
   const calls=Array.isArray(saved.calls)?saved.calls.filter(t=>Number.isFinite(t)&&t>now-60000&&t<=now):[];
+  const previousCalls=calls.length;
   let pause=Math.min(now+3600000,Number(saved.pause)||0);
   await pool([...unique],async ip=>{
     if(entryTypes.has(ip))return;
-    if(cache.has(ip))return entryTypes.set(ip,cache.get(ip).label);
+    const labelInCache=cache.get(ip)?.label;
+    if(validTypes.has(labelInCache))return entryTypes.set(ip,labelInCache);
     if(Date.now()>=started+47000)return;
     if(Date.now()<pause||calls.length>=20)return entryTypes.set(ip,'限流，稍后重试');
     calls.push(Date.now());
@@ -358,10 +408,10 @@ async function completeEntryTypes(){
       pause=Date.now()+Math.min(3600,Math.max(10,Number(h['Retry-After']||h['retry-after'])||60))*1000;
     }
     const label=reply?.status===200?classifyEntry(ip,d):'';
-    if(label)cache.set(ip,{label,until:now+cacheTTL});
+    if(label)cache.put(ip,{label,until:now+cacheTTL});
     entryTypes.set(ip,label||'查询未确认');
   });
-  try{$persistentStore.write(JSON.stringify({items:[...cache].slice(-256),calls,pause}),typeCacheKey);}catch(_){}
+  cache.save({calls,pause},calls.length!==previousCalls);
 }
 
 // Keep ISP names distinct from AS owners and bare AS numbers.
@@ -388,17 +438,12 @@ function applyLookup(ip,d){
 async function completeCities(){
   if(!onlineCities || finished) return;
   const pending=new Set(), now=Date.now();
-  let cache=new Map();
-  try{
-    const saved=JSON.parse($persistentStore.read(providerKey)||'[]');
-    if(Array.isArray(saved)) cache=new Map(saved.filter(item=>Array.isArray(item)&&
-      item[1]?.until>now&&item[1].until<=now+cacheTTL));
-  }catch(_){}
+  const cache=readCache(providerKey,now);
   function collect(ip,place){
     if(!publicAddress(ip))return;
     if(!cityByIP.has(ip) && place && !place.endsWith('未知'))cityByIP.set(ip,place);
     if(pending.has(ip))return;
-    if(cache.has(ip))applyLookup(ip,cache.get(ip));
+    applyLookup(ip,cache.get(ip));
     pending.add(ip);
   }
   for(const r of rows){
@@ -418,11 +463,11 @@ async function completeCities(){
     const record={success:true,ip,country_code:countryCode(d),city:chineseCity(d.city)||cityByIP.get(ip),until:now+cacheTTL,
       connection:{isp:lookupISP?(providerName(d.connection?.isp)||providerName(d.isp)||providers.get(ip)):undefined}};
     if(record.country_code||record.city||record.connection.isp){
-      cache.set(ip,record);
+      cache.put(ip,record);
       applyLookup(ip,record);
     }
   });
-  if(cache.size)try{$persistentStore.write(JSON.stringify([...cache].slice(-256)),providerKey);}catch(_){}
+  cache.save();
 }
 // Only use explicit provider classifications. A negative hosting flag is not
 // sufficient evidence for residential access.
@@ -448,30 +493,35 @@ function needsKind(row){
 }
 async function queryIPv6(){
   if(!v6Supplement||finished||(!entryEnabled&&!lookupISP))return;
-  const ips=new Set(),scores=new Map();
+  const ips=new Set(),scores=new Map(),needScore=new Set();
   for(const r of rows){
-    if(ipv6Public(r.ip))ips.add(r.ip);
+    if(ipv6Public(r.ip)){
+      ips.add(r.ip);
+      if(r.score==null)needScore.add(r.ip);
+    }
     if(r.target!=='DIRECT'&&ipv6Public(r.entryIP))ips.add(r.entryIP);
   }
   if(!ips.size)return;
   const now=Date.now();
-  let saved={};
-  try{saved=JSON.parse($persistentStore.read(v6Key)||'{}')||{};}catch(_){}
-  const cache=new Map((Array.isArray(saved.items)?saved.items:[]).filter(x=>
-    Array.isArray(x)&&x[1]?.until>now&&x[1].until<=now+cacheTTL));
+  const cache=readCache(v6Key,now), {saved}=cache;
   let pause=Math.min(now+60000,Number(saved.pause)||0);
   function use(ip,item){
     if(lookupISP&&item.isp)providers.set(ip,item.isp);
     if(entryEnabled&&validTypes.has(item.kind))entryTypes.set(ip,item.kind);
-    if(countryCode(item))countryByIP.set(ip,countryCode(item));
+    const code=countryCode(item);
+    if(code)countryByIP.set(ip,code);
     if(item.city)cityByIP.set(ip,item.city);
-    if(item.score!=null&&item.refresh>now)scores.set(ip,item.score);
+    const score=validScore(item.score);
+    if(score!=null&&item.refresh>now)scores.set(ip,score);
   }
   await pool([...ips],async ip=>{
     const prior=cache.get(ip);
     if(prior){
       use(ip,prior);
-      if(prior.refresh>now)return;
+      // A fresh IPPure score needs no 15-minute IPQuery refresh.
+      const complete=prior.city&&prior.country_code&&(!lookupISP||prior.isp)&&
+        (!entryEnabled||validTypes.has(prior.kind));
+      if(prior.refresh>now||(complete&&!needScore.has(ip)))return;
     }
     if(Date.now()<pause||Date.now()>=started+38000)return;
     const reply=await getJSON('https://api.ipquery.io/'+ip+'?format=json');
@@ -485,7 +535,7 @@ async function queryIPv6(){
       score:validScore(d.risk?.risk_score),
       refresh:now+900000,until:now+cacheTTL
     };
-    cache.set(ip,item);
+    cache.put(ip,item);
     use(ip,item);
   });
   for(const r of rows){
@@ -493,7 +543,7 @@ async function queryIPv6(){
     if(r.score==null&&scores.has(r.ip)){r.score=scores.get(r.ip);r.queryScore=true;}
     if(entryEnabled&&entryTypes.has(r.ip))r.kind=entryTypes.get(r.ip);
   }
-  try{$persistentStore.write(JSON.stringify({items:[...cache].slice(-256),pause}),v6Key);}catch(_){}
+  cache.save({pause},pause>now&&pause!==saved.pause);
 }
 
 function entryCity(ip) {
@@ -510,7 +560,7 @@ const bounded = (task, ms, fallback) => Promise.race([
 
 async function pool(items,run) {
   let i=0;
-  await Promise.all(Array.from({length:Math.min(parallel,items.length)},async()=>{
+  await Promise.all(Array.from({length:Math.min(lookupParallel,items.length)},async()=>{
     while(!finished && i<items.length) await run(items[i++]);
   }));
 }
@@ -558,9 +608,11 @@ async function enrich() {
   const active=queue.filter(j=>j.url&&j.target!=='DIRECT');
   if(!active.length) return;
   const urls=new Set(active.map(j=>j.url));
-  const recent=bounded(local('/v1/requests/recent'),1200,{});
   await lastScan;
-  capture(await recent,urls);
+  if(active.some(row=>{
+    const rec=byURL.get(row.url);
+    return row.dynamic||!rec||(!rec.remoteAddress&&!directRecord(rec));
+  }))capture(await bounded(local('/v1/requests/recent'),1200,{}),urls);
   // Use only the remote socket of this specific probe. Never synthesize an entry.
   for(const row of active){
     const rec=byURL.get(row.url);
@@ -676,7 +728,7 @@ async function main(){
   let offset=0;
   try{offset=Number($persistentStore.read(cursorKey))||0;}catch(_){}
   if(offset>0&&offset<queue.length)queue=queue.slice(offset).concat(queue.slice(0,offset));
-  await Promise.all(Array.from({length:Math.min(parallel,queue.length)},worker));
+  await Promise.all(Array.from({length:Math.min(groupParallel,queue.length)},worker));
   if(!finished){
     closed = true;
     await enrich().catch(()=>{});
@@ -691,5 +743,10 @@ async function main(){
     end();
   }
 }
-setTimeout(()=>end('本轮超时，刷新续测'),56000);
-main().catch(()=>end('读取策略或处理结果失败，请重新刷新。'));
+// Panel entry point
+const previous=previousPanel();
+if(previous)$done(previous);
+else{
+  setTimeout(()=>end('本轮超时，刷新续测'),(scriptTimeout-4)*1000);
+  main().catch(()=>end('读取策略或处理结果失败，请重新刷新。'));
+}

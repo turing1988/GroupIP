@@ -3,12 +3,12 @@
 #!desc=显示各策略组的入口与落地 IP、位置、属性、运营商及落地纯净度。
 #!category=网络检测
 #!author=turing1988
-#!version=2.20.1
-#!arguments=entry:1,isp:1,v6:1
-#!arguments-desc=entry=1 查询入口属性，isp=1 补查运营商，v6=1 优先向 IPQuery 查询公网 IPv6。缺失时由 ipaddress.you 补属性、ipwho.is 补城市和运营商。设为 0 关闭对应选项。
+#!version=2.21.0
+#!arguments=entry:1,isp:1,v6:1,parallel:8,refresh:0
+#!arguments-desc=refresh 自动刷新间隔（整数分钟，默认 0 关闭，最小 2），进入面板时检查。parallel 为策略组并发数（1–16，默认 8）。entry=1 查询入口属性，isp=1 补查运营商，v6=1 优先向 IPQuery 查询公网 IPv6。缺失时由 ipaddress.you 补属性、ipwho.is 补城市和运营商。后三项设为 0 可关闭。
 
 [Panel]
-GroupIP = title="策略组入口与落地",content="点按刷新 · 直连组也会访问 IPPure",script-name=GroupIPCheck,update-interval=900
+GroupIP = title="策略组入口与落地",content="点按刷新 · 直连组也会访问 IPPure",script-name=GroupIPCheck,update-interval=61
 
 [Script]
-GroupIPCheck = type=generic,script-path=https://raw.githubusercontent.com/turing1988/GroupIP/main/GroupIP.js,argument="entry={{{entry}}}&isp={{{isp}}}&v6={{{v6}}}",script-update-interval=86400,timeout=60
+GroupIPCheck = type=generic,script-path=https://raw.githubusercontent.com/turing1988/GroupIP/main/GroupIP.js?v=2.21.0,argument="entry={{{entry}}}&isp={{{isp}}}&v6={{{v6}}}&parallel={{{parallel}}}&refresh={{{refresh}}}",script-update-interval=86400,timeout=60
