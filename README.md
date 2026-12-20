@@ -18,7 +18,7 @@ surge:///install-module?url=https%3A%2F%2Fraw.githubusercontent.com%2Fturing1988
 
 按本地 `[Proxy Group]` 组名顺序显示，未列出的组按 Surge 返回顺序追加。支持 IPv4 和 IPv6。
 
-首行显示 IPPure 风险分。IPv6 缺分时用 IPQuery 风险分并标注 ·Q。两者评分标准不同，分数越低表示风险越低。
+首行显示风险分和“策略组·节点名”。评分优先使用 IPPure。IPv6 缺分时用 IPQuery 风险分并标注 ·Q。两者评分标准不同，分数越低表示风险越低。
 
 🟢 0–19　🟡 20–39　🟠 40–69　🔴 70–100　⚪ 未评分
 

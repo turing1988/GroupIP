@@ -1,4 +1,4 @@
-// GroupIP 2.18.0 | Surge iOS | No routing changes. Only GET requests.
+// GroupIP 2.18.1 | Surge iOS | No routing changes. Only GET requests.
 // Set false to skip known direct routes. Dynamic groups may still use DIRECT.
 const includeDirect = true;
 const parallel = 4;
@@ -77,7 +77,7 @@ function renderRow(r) {
   const direct = r.target === 'DIRECT';
   const label = name => clean(clean(name).replace(/[\u{1F1E6}-\u{1F1FF}]+/gu,'')) || '未命名';
   const group=label(r.group), target=label(r.target);
-  const route=group===target ? compact(group,30) : compact(group,12)+'→'+compact(target,17);
+  const route=group===target ? compact(group,30) : compact(group,12)+'·'+compact(target,17);
   const ip = direct ? '' : r.entryIP;
   const same=!!r.ip && !!ip && literal(ip)===r.ip;
   const kind=r.kind || (same && validTypes.has(entryTypes.get(ip)) && entryTypes.get(ip));
@@ -114,7 +114,7 @@ function end(message) {
     try { $persistentStore.write(String(pending ? pending.index : 0), cursorKey); } catch (_) {}
   }
   const missing=queue.filter(r=>r.url && r.target!=='DIRECT'&&!r.entryIP).length;
-  if(missing) console.log('[GroupIP 2.18] 未匹配入口 '+missing);
+  if(missing) console.log('[GroupIP 2.18.1] 未匹配入口 '+missing);
   const highest = [3,2,1,0,4].find(i => counts[i]) ?? 4;
   $done({
     title: '出口 ' + count + '/' + rows.length + ' · 已评 ' + (rows.length-counts[4]) + ' · ' + pad(now.getHours()) + ':' + pad(now.getMinutes()),
