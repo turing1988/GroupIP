@@ -25,7 +25,7 @@ const src=fs.readFileSync('GroupIP.js','utf8');
    assert.equal(merged[3],'属性: 住宅·原生');
  }
  assert(context.renderRow({...row,entryIP:''}).startsWith('🟢 6 USA·LA\n落地: 192.0.2.1\n'));
- assert.equal(context.quality(null),'⚪ 未评分');
+ assert.equal(context.quality(null),'⚪ ？');
  assert.equal(context.quality(0),'🟢 0');
  assert.equal(context.quality(100),'🔴 100');
 }
@@ -206,7 +206,7 @@ async function orderAndIPv6(){
  vm.runInNewContext(src,ctx);
  for(let i=0;i<10&&!panel;i++)await new Promise(setImmediate);
  assert(panel.startsWith('纯净度 🟢 1 🔴 1 ⚪ 1\n\n'));
- assert.deepEqual(panel.split('\n').filter(x=>/^[🔴⚪🟢]/u.test(x)),['🔴 91 Z·slow','⚪ 未评分 B·node','🟢 1 A·fast']);
+ assert.deepEqual(panel.split('\n').filter(x=>/^[🔴⚪🟢]/u.test(x)),['🔴 91 Z·slow','⚪ ？ B·node','🟢 1 A·fast']);
  assert(panel.includes('入口: 2001:db8::abcd\n')&&panel.includes('落地: 2001:db8:0:1::443\n'));
  assert(!/SECRET|sub\.invalid/.test(panel+calls.join()+logs.join()));
  assert.equal(ctx.literal('::ffff:c000:0201'),'192.0.2.1');
@@ -276,3 +276,21 @@ async function ipv6EnrichmentTests(){
   console.log('IPv6 enrichment checks passed');
 }
 ipv6EnrichmentTests().catch(e=>{console.error(e);process.exitCode=1});
+
+async function timeoutTests(){
+  const c={setTimeout:()=>{}};
+  vm.runInNewContext(src.split('setTimeout(()=>end(')[0],c);
+  for(const err of ['timeout','ERR_CONNECTION_TIMED_OUT','连接超时',{code:-1001},{message:'The request timed out.'}]){
+    c.$httpClient={get:(o,cb)=>cb(err)};
+    const result=await c.probe('UK','test');
+    assert.equal(c.renderRow({...result,group:'UK',target:'London'}),'⚪ - UK·London\n落地: 超时');
+  }
+  c.$httpClient={get:(o,cb)=>cb('connection refused')};
+  assert.equal((await c.probe('UK','test')).error,'连接失败');
+  c.$httpClient={get:(o,cb)=>cb(null,{status:504})};
+  assert.equal((await c.probe('UK','test')).error,'超时');
+  c.$httpClient={get:()=>{}};
+  c.setTimeout=fn=>fn();
+  assert.equal((await c.probe('UK','test')).error,'超时');
+}
+timeoutTests().catch(e=>{console.error(e);process.exitCode=1});

@@ -1,4 +1,4 @@
-// GroupIP 2.19.1 | Surge iOS | No routing changes. Only GET requests.
+// GroupIP 2.19.2 | Surge iOS | No routing changes. Only GET requests.
 // Set false to skip known direct routes. Dynamic groups may still use DIRECT.
 const includeDirect = true;
 const parallel = 4;
@@ -26,7 +26,7 @@ function bandOf(score) {
 }
 function quality(score) {
   const level = bandOf(score);
-  return level === 4 ? '⚪ 未评分' : bands[level][1]+' '+score;
+  return level === 4 ? '⚪ ？' : bands[level][1]+' '+score;
 }
 // Display only. Preserve the ends of long names so node numbers remain visible.
 function compact(text, budget) {
@@ -82,7 +82,9 @@ function renderRow(r) {
   const same=!!r.ip && !!ip && literal(ip)===r.ip;
   const kind=r.kind || (same && validTypes.has(entryTypes.get(ip)) && entryTypes.get(ip));
   const attributes = [kind||'类型未知',r.origin].filter(Boolean).join(' · ');
-  const lines = [quality(r.score)+(r.queryScore?'·Q':'')+' '+route];
+  const timedOut=!r.ip && (r.error==='超时'||(!r.error&&!r.deferred));
+  const score=timedOut ? '⚪ -' : quality(r.score)+(r.queryScore?'·Q':'');
+  const lines = [score+' '+route];
   if(!same && (ip || direct)){
     if(ip) lines.push(...addressLines('入口',ip,entryCity(ip),entryLabel(ip),preferredProvider(ip)));
     else lines.push(...addressLines('入口','直连'));
@@ -91,7 +93,7 @@ function renderRow(r) {
   if(r.ip) {
     lines.push(...addressLines(same?'直连':'落地',r.ip,cityByIP.get(r.ip)||r.place||'城市未知',attributes,preferredProvider(r.ip)));
   } else {
-    lines.push(...addressLines('落地',r.error || (r.deferred ? '待下轮检测' : '本轮超时')));
+    lines.push(...addressLines('落地',timedOut?'超时':(r.error||'待下轮检测')));
   }
   return lines.join('\n');
 }
@@ -115,7 +117,7 @@ function end(message) {
     try { $persistentStore.write(String(pending ? pending.index : 0), cursorKey); } catch (_) {}
   }
   const missing=queue.filter(r=>r.url && r.target!=='DIRECT'&&!r.entryIP).length;
-  if(missing) console.log('[GroupIP 2.19.1] 未匹配入口 '+missing);
+  if(missing) console.log('[GroupIP 2.19.2] 未匹配入口 '+missing);
   const highest = [3,2,1,0,4].find(i => counts[i]) ?? 4;
   $done({
     title: '出口 ' + count + '/' + rows.length + ' · 已评 ' + (count-counts[4]) + ' · ' + pad(now.getHours()) + ':' + pad(now.getMinutes()),
@@ -302,12 +304,16 @@ function getJSON(url,policy){
     const options={url,timeout:requestTimeout,'auto-redirect':false,'auto-cookie':false};
     if(policy)Object.assign(options,{policy,headers:{Accept:'application/json','Cache-Control':'no-cache'}});
     $httpClient.get(options,(err,res,body)=>{
-      if(err||!res)return resolve(null);
+      if(err||!res){
+        const message=[err,err?.message,err?.code,err?.localizedDescription].join(' ');
+        const timeout=/timed?[\s_-]*out|超时|逾時|逾时|-1001\b/i.test(message);
+        return resolve({error:timeout?'超时':'连接失败'});
+      }
       let data;
       try{data=JSON.parse(body);}catch(_){}
       resolve({status:+res.status,headers:res.headers||{},data});
     });
-  }),requestTimeout*1000+100,null);
+  }).catch(()=>null),requestTimeout*1000+100,{error:'超时'});
 }
 async function completeEntryTypes(){
   if(!entryEnabled || finished) return;
@@ -576,8 +582,9 @@ function parse(body){
 }
 async function probe(policy,url){
   const reply=await getJSON(url,policy);
-  if(!reply)return {error:'连接失败或超时'};
+  if(!reply||reply.error)return {error:reply?.error||'连接失败'};
   const {status,data}=reply;
+  if([408,504,522,524].includes(status))return {error:'超时'};
   if(status!==200)return {error:status===429?'IPPure 限流':'HTTP '+status};
   return data?parse(data):{error:'非 JSON 响应'};
 }
