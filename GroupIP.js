@@ -1,4 +1,4 @@
-// GroupIP 2.19.2 | Surge iOS | No routing changes. Only GET requests.
+// GroupIP 2.20.0 | Surge iOS | No routing changes. Only GET requests.
 // Set false to skip known direct routes. Dynamic groups may still use DIRECT.
 const includeDirect = true;
 const parallel = 4;
@@ -24,9 +24,12 @@ function bandOf(score) {
   if (!Number.isFinite(score) || score < 0 || score > 100) return 4;
   return bands.findIndex(b => score < b[0]);
 }
-function quality(score) {
-  const level = bandOf(score);
-  return level === 4 ? '⚪ ？' : bands[level][1]+' '+score;
+// Figure spaces follow digit width. Narrow spaces compensate for punctuation.
+function quality(score, timedOut=false, width=3) {
+  const level=bandOf(score);
+  const mark=timedOut?'-':level===4?'?':String(score);
+  const extra=mark==='-'?'\u2009':mark==='?'?'\u200a':'';
+  return bands[level][1]+' '+mark.padEnd(width,'\u2007')+extra;
 }
 // Display only. Preserve the ends of long names so node numbers remain visible.
 function compact(text, budget) {
@@ -73,7 +76,10 @@ function addressLines(side, address, location, attributes, provider) {
   }
   return lines;
 }
-function renderRow(r) {
+function isTimeout(r) {
+  return !r.ip && (r.error==='超时'||(!r.error&&!r.deferred));
+}
+function renderRow(r,width=3) {
   const direct = r.target === 'DIRECT';
   const label = name => clean(clean(name).replace(/[\u{1F1E6}-\u{1F1FF}]+/gu,'')) || '未命名';
   const group=label(r.group), target=label(r.target);
@@ -82,9 +88,9 @@ function renderRow(r) {
   const same=!!r.ip && !!ip && literal(ip)===r.ip;
   const kind=r.kind || (same && validTypes.has(entryTypes.get(ip)) && entryTypes.get(ip));
   const attributes = [kind||'类型未知',r.origin].filter(Boolean).join(' · ');
-  const timedOut=!r.ip && (r.error==='超时'||(!r.error&&!r.deferred));
-  const score=timedOut ? '⚪ -' : quality(r.score)+(r.queryScore?'·Q':'');
-  const lines = [score+' '+route];
+  const timedOut=isTimeout(r);
+  const score=quality(r.score,timedOut,width);
+  const lines = [score+' '+route+(r.queryScore?'·Q':'')];
   if(!same && (ip || direct)){
     if(ip) lines.push(...addressLines('入口',ip,entryCity(ip),entryLabel(ip),preferredProvider(ip)));
     else lines.push(...addressLines('入口','直连'));
@@ -104,20 +110,28 @@ function end(message) {
   const now = new Date();
   const count = rows.filter(r => r.ip).length;
   const counts = bands.map(() => 0);
-  for (const r of rows) if (r.ip) counts[bandOf(r.score)]++;
+  let timeouts=0;
+  for (const r of rows) {
+    if (r.ip) counts[bandOf(r.score)]++;
+    else if (isTimeout(r)) timeouts++;
+  }
   const lines = [];
-  if (count) lines.push('纯净度 '+bands.map((b,i)=>counts[i] ? b[1]+' '+counts[i] : '').filter(Boolean).join(' '));
+  const summary=bands.slice(0,4).map((b,i)=>counts[i] ? b[1]+' '+counts[i] : '').filter(Boolean);
+  if (counts[4]) summary.push('⚪未知 '+counts[4]);
+  if (timeouts) summary.push('⚪超时 '+timeouts);
+  if (summary.length) lines.push('纯净度 '+summary.join(' '));
   if (partial) lines.push('仅读到手选组');
   if (message) lines.push(message);
   const waiting = queue.filter(j => !j.url).length;
   if (waiting) lines.push('待测 '+waiting+' 条');
-  if (rows.length) lines.push((lines.length?'\n':'')+rows.map(renderRow).join('\n\n'));
+  const width=rows.reduce((w,r)=>bandOf(r.score)===4?w:Math.max(w,String(r.score).length),3);
+  if (rows.length) lines.push((lines.length?'\n':'')+rows.map(r=>renderRow(r,width)).join('\n\n'));
   const pending = queue.find(job => !job.ready);
   if (queue.length) {
     try { $persistentStore.write(String(pending ? pending.index : 0), cursorKey); } catch (_) {}
   }
   const missing=queue.filter(r=>r.url && r.target!=='DIRECT'&&!r.entryIP).length;
-  if(missing) console.log('[GroupIP 2.19.2] 未匹配入口 '+missing);
+  if(missing) console.log('[GroupIP 2.20.0] 未匹配入口 '+missing);
   const highest = [3,2,1,0,4].find(i => counts[i]) ?? 4;
   $done({
     title: '出口 ' + count + '/' + rows.length + ' · 已评 ' + (count-counts[4]) + ' · ' + pad(now.getHours()) + ':' + pad(now.getMinutes()),
