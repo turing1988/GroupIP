@@ -4,7 +4,7 @@ const src=fs.readFileSync('GroupIP.js','utf8');
 {
  const context={};
  vm.runInNewContext(src.split('setTimeout(()=>end(')[0],context);
- const row={group:'USA',target:'LA',score:6,ip:'192.0.2.1',kind:'住宅',origin:'原生',entry:'192.0.2.2 · 深圳 · 运营商 A'};
+ const row={group:'USA',target:'LA',score:6,ip:'192.0.2.1',kind:'住宅',origin:'原生',entryIP:'192.0.2.2'};
  const lines=context.renderRow(row).split('\n');
  assert.equal(lines[0],'🟢 6 USA→LA');
  assert.equal(lines.length,10); assert.equal(lines[5],'');
@@ -37,7 +37,7 @@ async function entryTests() {
  const scan=async (addresses,opt='entry=1')=>{
    const c={...ctx,$argument:opt};
    vm.runInNewContext(base,c);
-   c.input=addresses.map(ip=>({group:'G',target:'N',ip:'8.8.8.8',kind:'住宅',entry:ip+' · 深圳 · 运营商 A'}));
+   c.input=addresses.map(ip=>({group:'G',target:'N',ip:'8.8.8.8',kind:'住宅',entryIP:ip}));
    await vm.runInNewContext('rows=input;completeEntryTypes()',c);
    return c.input.map(row=>c.renderRow(row).split('\n')[3]);
  };
@@ -93,8 +93,9 @@ async function providerTests(){
        connection:{isp:ip==='1.1.1.1'?'Access ISP':'Transit ISP',org:'Parent Company',asn:64501}}));
    }}};
   vm.runInNewContext(src.split('setTimeout(()=>end(')[0],c);
+  vm.runInNewContext("cityByIP.set('1.1.1.1','香港')",c);
   c.row={group:'A',target:'A1',ip:'8.8.8.8',place:'东京',network:'运营商 Exit AS64512',
-    entry:'1.1.1.1 · 香港 · 运营商 Entry AS64513'};
+    entryIP:'1.1.1.1'};
   await vm.runInNewContext('rows=[row,row];completeCities()',c);
   assert.equal(c.preferredProvider('x','运营商 AS123'),'未获取');
   assert.equal(c.preferredProvider('y','运营商 Parent AS123'),'未获取');

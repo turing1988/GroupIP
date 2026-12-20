@@ -1,7 +1,8 @@
-// GroupIP 2.12.0 | Surge iOS | No routing changes. Only GET requests.
+// GroupIP 2.13.0 | Surge iOS | No routing changes. Only GET requests.
 // Set false to skip known direct routes. Dynamic groups may still use DIRECT.
 const includeDirect = true;
 const parallel = 4;
+const cacheTTL = 6*60*60*1000;
 const stopStarting = Date.now() + 36500; // reserve time for the last probes and enrichment
 let closed = false;
 const cursorKey = 'GroupIP_cursor_v1';
@@ -75,18 +76,16 @@ function renderRow(r) {
   const label = name => clean(clean(name).replace(/[\u{1F1E6}-\u{1F1FF}]+/gu,'')) || '未命名';
   const group=label(r.group), target=label(r.target);
   const route=group===target ? compact(group,30) : compact(group,12)+'→'+compact(target,17);
-  const entry = clean(r.entry);
-  const [address,place] = entry.split(' · ');
-  const ip = direct ? '' : literal(address);
+  const ip = direct ? '' : r.entryIP;
   const attributes = [r.kind||'类型未知',r.origin].filter(Boolean).join(' · ');
   const lines = [quality(r.score)+' '+route];
   if(ip) {
     const same = ip === r.ip;
-    const location = cityByIP.get(ip) || (same && r.place) || place || '城市未知';
+    const location = cityByIP.get(ip) || (same && r.place) || entryCity(ip);
     lines.push(...addressLines('入口',ip,location,entryLabel(ip),
       preferredProvider(ip)));
   } else {
-    lines.push(...addressLines('入口',direct ? '直连' : entry || '未取得'));
+    lines.push(...addressLines('入口',direct ? '直连' : '未取得'));
   }
   lines.push('');
   if(r.ip) {
@@ -105,7 +104,7 @@ function displayRows(list) {
 function end(message) {
   if (finished) return;
   finished = true;
-  for (const job of queue) if (!job.url) for (const row of job.rows) row.deferred = true;
+  for (const row of queue) if (!row.url) row.deferred = true;
   const now = new Date();
   const count = rows.filter(r => r.ip).length;
   const counts = bands.map(() => 0);
@@ -120,16 +119,8 @@ function end(message) {
   if (queue.length) {
     try { $persistentStore.write(String(pending ? pending.index : 0), cursorKey); } catch (_) {}
   }
-  const failures=rows.filter(r=>r.target!=='DIRECT'&&!literal(clean(r.entry).split(' · ')[0]));
-  if(failures.length) {
-    const reasons=new Map();
-    for(const r of failures) {
-      const key=r.entry||r.error||'查询未完成';
-      reasons.set(key,(reasons.get(key)||0)+1);
-    }
-    console.log('[GroupIP 2.12] 外部节点名 '+external.size+'，入口缺失 '+failures.length+'，'+
-      Array.from(reasons,([k,v])=>k+' × '+v).join('，'));
-  }
+  const missing=queue.filter(r=>r.url && r.target!=='DIRECT'&&!r.entryIP).length;
+  if(missing) console.log('[GroupIP 2.13] 未匹配入口 '+missing);
   const highest = [3,2,1,0,4].find(i => counts[i]) ?? 4;
   $done({
     title: '出口 ' + count + '/' + rows.length + ' · 已评 ' + (rows.length-counts[4]) + ' · ' + pad(now.getHours()) + ':' + pad(now.getMinutes()),
@@ -228,7 +219,8 @@ function canonical(ip) {
   return [...a,...Array(8-a.length-b.length).fill('0'),...b].map(v=>parseInt(v,16).toString(16)).join(':');
 }
 function classifyEntry(ip,data) {
-  if(!data || !canonical(ip) || canonical(data.ip||data.address)!==canonical(ip)) return '';
+  const expected=canonical(ip);
+  if(!data || !expected || canonical(data.ip||data.address)!==expected) return '';
   const raw=data.connection_type || data.connectionType || data.connection?.type ||
     data.reputation?.connection_type || data.type || data.connection;
   return typeLabels.get(clean(raw).toLowerCase().replace(/[_-]/g,' '))||'';
@@ -238,7 +230,7 @@ async function completeEntryTypes(){
   const unique=new Map();
   for(const row of rows) {
     if(row.target==='DIRECT') continue;
-    const ip=literal(clean(row.entry).split(' · ')[0]);
+    const ip=row.entryIP;
     if(!publicAddress(ip)) continue;
     const key=canonical(ip);
     if(!unique.has(key)) unique.set(key,new Set());
@@ -250,7 +242,7 @@ async function completeEntryTypes(){
   try { saved=JSON.parse($persistentStore.read(typeCacheKey)||'{}')||{}; } catch(_) {}
   const valid=new Set(typeLabels.values());
   const cache=new Map((Array.isArray(saved.items)?saved.items:[]).filter(x=>
-    Array.isArray(x)&&publicAddress(x[0])&&valid.has(x[1]?.label)&&x[1].until>now&&x[1].until<=now+21600000));
+    Array.isArray(x)&&publicAddress(x[0])&&valid.has(x[1]?.label)&&x[1].until>now&&x[1].until<=now+cacheTTL));
   const services=[
     {url:'https://ip.cotoax.com/api/v2?ip=',limit:5},
     {url:'https://ipaddress.you/api/reputation/',limit:20}
@@ -297,7 +289,7 @@ async function completeEntryTypes(){
       const label=await bounded(request(svc,ip),Math.min(2050,deadline-t),'');
       if(stopped||finished) return;
       if(label) {
-        cache.set(key,{label,until:now+21600000});
+        cache.set(key,{label,until:now+cacheTTL});
         set(key,label);
         return;
       }
@@ -333,23 +325,23 @@ function applyLookup(ip,d){
 }
 async function completeCities(){
   if(!onlineCities || finished) return;
-  const pending=new Set(), now=Date.now(), ttl=6*3600000;
+  const pending=new Set(), now=Date.now();
   let cache=new Map();
   try{
     const saved=JSON.parse($persistentStore.read(providerKey)||'[]');
     if(Array.isArray(saved)) cache=new Map(saved.filter(item=>Array.isArray(item)&&
-      item[1]?.until>now&&item[1].until<=now+ttl));
+      item[1]?.until>now&&item[1].until<=now+cacheTTL));
   }catch(_){}
   function collect(ip,place){
     if(!publicAddress(ip))return;
     if(place && !place.endsWith('未知'))cityByIP.set(ip,place);
+    if(pending.has(ip))return;
     if(cache.has(ip))applyLookup(ip,cache.get(ip));
     pending.add(ip);
   }
   for(const r of rows){
     collect(r.ip,r.place);
-    const [ip,place]=clean(r.entry).split(' · ');
-    if(r.target!=='DIRECT')collect(ip,place);
+    if(r.entryIP)collect(r.entryIP,entryCity(r.entryIP));
   }
   const ips=[...pending].filter(ip=>!cache.has(ip) &&
     (!cityByIP.has(ip) || (lookupISP&&!providers.has(ip))));
@@ -367,7 +359,7 @@ async function completeCities(){
             if(!finished&&!err&&+res?.status===200){
               const d=JSON.parse(body);
               if(d.success===true && (!d.ip||canonical(d.ip)===canonical(ip))){
-                const record={success:true,ip,city:chineseCity(d.city),until:now+ttl,
+                const record={success:true,ip,city:chineseCity(d.city),until:now+cacheTTL,
                   connection:{isp:providerName(d.connection?.isp)}};
                 if(record.city||record.connection.isp){
                   cache.set(ip,record);
@@ -383,10 +375,13 @@ async function completeCities(){
   }),3500,null);
   if(cache.size)try{$persistentStore.write(JSON.stringify([...cache].slice(-256)),providerKey);}catch(_){}
 }
-const descriptions = new Map();
-function describe(ip) {
-  if (!descriptions.has(ip)) descriptions.set(ip, [ip, locationOf(ip)].join(' · '));
-  return descriptions.get(ip);
+function entryCity(ip) {
+  if(!cityByIP.has(ip)) {
+    const city=locationOf(ip);
+    if(city && !city.endsWith('未知'))cityByIP.set(ip,city);
+    return city;
+  }
+  return cityByIP.get(ip);
 }
 const bounded = (task, ms, fallback) => Promise.race([
   task.catch(() => fallback), new Promise(resolve => setTimeout(() => resolve(fallback), ms))
@@ -422,43 +417,41 @@ function capture(result,targets){
     }
     if(!prev.remoteAddress) merged.remoteAddress=socketIP(rec.remoteAddress);
     byURL.set(url,merged);
+    if(merged.remoteAddress || directRecord(merged)) running.delete(url);
   }
 }
 function scanRunning(){
   if(polling||finished||closed||!running.size) return;
   polling=true;
   lastScan=Promise.resolve().then(async()=>{
-    const targets=new Set([...running].filter(url=>{
-      const rec=byURL.get(url)||{};
-      return !socketIP(rec.remoteAddress)&&!directRecord(rec);
-    }));
+    const targets=new Set(running);
     if(!targets.size)return;
     capture(await bounded(local('/v1/requests/active'),450,{}),targets);
   }).catch(()=>{}).then(()=>{
-    polling=false;
-    if(!finished&&!closed&&running.size) setTimeout(scanRunning,180);
+    if(!finished&&!closed&&running.size) {
+      setTimeout(()=>{polling=false;scanRunning();},180);
+    } else polling=false;
   });
 }
 async function enrich() {
-  const active=queue.filter(j=>j.url&&j.rows[0].target!=='DIRECT');
+  const active=queue.filter(j=>j.url&&j.target!=='DIRECT');
   if(!active.length) return;
   const urls=new Set(active.map(j=>j.url));
   const recent=bounded(local('/v1/requests/recent'),1200,{});
   await lastScan;
   capture(await recent,urls);
   // Use only the remote socket of this specific probe. Never synthesize an entry.
-  for(const job of active){
-    const rec=byURL.get(job.url)||{};
+  for(const row of active){
+    const rec=byURL.get(row.url);
+    if(!rec) continue;
+    if(directRecord(rec)) {
+      row.target='DIRECT';
+      continue;
+    }
     const raw=clean(rec.finalPolicy||rec.policyName||rec.policy);
     const selected=byIdentifier.get(raw)||raw;
-    for(const row of job.rows) {
-      if(directRecord(rec)) {
-        row.target='DIRECT';
-        continue;
-      }
-      if(row.dynamic&&external.has(selected)) row.target=selected;
-      if(rec.remoteAddress) row.entry=describe(rec.remoteAddress);
-    }
+    if(row.dynamic&&external.has(selected)) row.target=selected;
+    row.entryIP=rec.remoteAddress;
   }
 }
 function parse(body){
@@ -488,18 +481,17 @@ function probe(policy,url){
 // Probe through the group itself.
 async function worker() {
   while (!finished && next < queue.length && Date.now() < stopStarting) {
-    const job = queue[next++];
-    job.url = 'https://my.ippure.com/v1/info?gip=' + Date.now() + runToken + '-' + job.index;
-    const request=probe(job.policy,job.url);
-    if(job.rows[0].target!=='DIRECT'){
-      running.add(job.url);
-      if(running.size===1) scanRunning();
+    const row=queue[next++];
+    row.url='https://my.ippure.com/v1/info?gip='+Date.now()+runToken+'-'+row.index;
+    const request=probe(row.group,row.url);
+    if(row.target!=='DIRECT'){
+      running.add(row.url);
+      scanRunning();
     }
     const result=await request;
-    running.delete(job.url);
-    if (finished) return;
-    for (const row of job.rows) Object.assign(row, result);
-    job.ready = true;
+    running.delete(row.url);
+    if(finished) return;
+    Object.assign(row,result,{ready:true});
   }
 }
 async function main(){
@@ -525,7 +517,8 @@ async function main(){
     if(/^(REJECT(?:-.*)?|DROP)$/i.test(target)){row.error='拒绝策略';continue;}
     if(!includeDirect&&/^DIRECT$/i.test(target)){row.error='已跳过直连';continue;}
     // Resolve each group through its own request, including nested groups.
-    queue.push({policy:group,rows:[row],index:queue.length});
+    row.index=queue.length;
+    queue.push(row);
   }
   let offset=0;
   try{offset=Number($persistentStore.read(cursorKey))||0;}catch(_){}
