@@ -29,7 +29,7 @@ async function run(opt,legacy=false) {
  $httpClient:{get:(o,cb)=>{
    calls.push(o);
    if(o.policy){
-     if(o.policy==='Auto')recent.push({url:o.url,finalPolicy:'N',remoteAddress:'192.0.2.88'});
+     if(o.policy==='Auto')recent.push({url:o.url,finalPolicy:'N',remoteAddress:'192.0.2.89'});
      if(o.policy==='B')recent.push({url:o.url,proxyAddress:'192.0.2.42:443'});
      return cb(null,{status:200},'{"ip":"203.0.113.1","city":"Tokyo","fraudScore":4}');
    }
@@ -42,7 +42,9 @@ async function run(opt,legacy=false) {
  assert(panel);
  assert(!/SECRET|sub.test|dns.sample|POLICY::|192\.0\.2\.88/.test(panel+log.join('')));
  assert(!calls.some(o=>o.url.startsWith('http:')));
+ if(legacy) assert(panel.includes('192.0.2.89 [推]'));
  if(!legacy) {
+   assert(!panel.includes('192.0.2.89'));
    assert(panel.includes('A→N\n入口: 192.0.2.1 [配]'));
    assert(panel.includes('B→N\n入口: 192.0.2.42\n'));
    assert(panel.includes('Auto→N\n入口: 192.0.2.1 [配]'));
@@ -69,7 +71,7 @@ async function run(opt,legacy=false) {
  assert.equal(lines[0],'🟢 6 USA→LA');
  assert.equal(lines.length,10); assert.equal(lines[5],'');
  assert.deepEqual(lines.slice(1).filter(Boolean).map(line=>line.split(': ')[0]),
-   ['入口','位置','属性','ASN','落地','位置','属性','ASN']);
+   ['入口','位置','属性','ISP','落地','位置','属性','ISP']);
  assert.equal(lines[3],'属性: 非公网');
  assert.equal(lines[8],'属性: 住宅·原生');
  assert.equal(context.renderRow({...row,ip:'192.0.2.2'}).split('\n')[3],lines[3]);
@@ -156,21 +158,55 @@ async function providerTests(){
   c.row={group:'A',target:'A1',ip:'8.8.8.8',place:'东京',network:'运营商 Exit AS64512',
     entry:'1.1.1.1 · 香港 · 运营商 Entry AS64513（连接）'};
   await vm.runInNewContext('rows=[row,row];completeCities()',c);
-  assert.equal(c.preferredProvider('x','运营商 AS123'),'AS123');
-  assert.equal(c.preferredProvider('y','运营商 Parent AS123'),'Parent');
+  assert.equal(c.preferredProvider('x','运营商 AS123'),'未获取');
+  assert.equal(c.preferredProvider('y','运营商 Parent AS123'),'未获取');
   c.rememberProvider('z',{isp:'N/A',org:'Owner',asn:123});
-  assert.equal(c.preferredProvider('z','运营商 AS123'),'Owner');
-  return c.renderRow(c.row);
+  assert.equal(c.preferredProvider('z','运营商 AS123'),'未获取');
+  const panel=c.renderRow(c.row);
+  assert(!/ASN|AS645|Parent Company|Entry|Exit/.test(panel));
+  return panel;
  }
- assert((await run('isp=0')).includes('ASN: Entry'));
+ assert((await run('isp=0')).includes('ISP: 未获取'));
  assert.equal(calls.length,0);
  const panel=await run('isp=1');
- assert(panel.includes('ASN: Access ISP\n\n落地: 8.8.8.8\n位置: 东京'));
- assert(panel.endsWith('ASN: Transit ISP'));
+ assert(panel.includes('ISP: Access ISP\n\n落地: 8.8.8.8\n位置: 东京'));
+ assert(panel.endsWith('ISP: Transit ISP'));
  assert.equal(await run('isp=1'),panel);
  assert.equal(calls.length,2);
  cache.clear();
- assert((await run('isp=1',true)).endsWith('ASN: Exit'));
+ assert((await run('isp=1',true)).endsWith('ISP: 未获取'));
  console.log('ISP checks passed');
 }
 providerTests().catch(e=>{console.error(e);process.exitCode=1});
+
+async function captureTests(){
+ const urls={}, log=[];
+ let result;
+ const decisions={Live:'A',Recent:'B',DirectAuto:'C',Fake:'D',Other:'E'};
+ const ctx={setTimeout:()=>{},console:{log:l=>log.push(l)},$argument:'entry=0&subscription=0&isp=0',
+  $surge:{selectGroupDetails:()=>({decisions})},
+  $httpAPI:(m,path,b,cb)=>{
+    if(path.includes('/policies?'))return cb({'policy-groups':Object.keys(decisions)});
+    if(path.endsWith('/active'))return cb({requests:[
+      {URL:urls.Live+'0',remoteAddress:'192.0.2.99'},
+      {URL:urls.Live,remoteAddress:'192.0.2.20:443 (TCP)'},
+      {URL:urls.DirectAuto,finalPolicy:'DIRECT',remoteAddress:'192.0.2.99'}]});
+    if(path.endsWith('/recent'))return cb({requests:[
+      {URL:urls.Recent+'&x=1',remoteAddress:'[2001:db8::22]:443 (IPv6)'},
+      {URL:urls.Fake,remoteAddress:'198.18.0.8'},
+      {url:urls.Other,proxyAddress:'192.0.2.30',remoteAddress:'192.0.2.99'}]});
+    cb({});
+  },
+  $httpClient:{get:(o,cb)=>{urls[o.policy]=o.url;setImmediate(()=>cb(null,{status:200},'{"ip":"203.0.113.1","isp":"ExitNet"}'));}},
+  $done:r=>{result=r.content}
+ };
+ vm.runInNewContext(src,ctx);
+ for(let i=0;i<6&&!result;i++)await new Promise(setImmediate);
+ assert(result.includes('Live→A\n入口: 192.0.2.20 [推]'));
+ assert(result.includes('Recent→B\n入口: 2001:db8::22 [推]'));
+ assert(result.includes('DirectAuto→DIRECT\n入口: 直连'));
+ assert(result.includes('Other→E\n入口: 192.0.2.30\n'));
+ assert(!/192\.0\.2\.99|198\.18\.0\.8|gip=/.test(result+log.join('')));
+ console.log('Live and recent checks passed');
+}
+captureTests().catch(e=>{console.error(e);process.exitCode=1});

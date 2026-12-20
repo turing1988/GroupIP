@@ -1,4 +1,4 @@
-// GroupIP 2.10.0 | Surge iOS | No routing changes. Only GET requests.
+// GroupIP 2.11.0 | Surge iOS | No routing changes. Only GET requests.
 // Set false to skip known direct routes. Dynamic groups may still use DIRECT.
 const includeDirect = true;
 const parallel = 4;
@@ -59,7 +59,7 @@ function shortDetail(text) {
     .replace('查询未确认','未确认').replace('限流，稍后重试','限流')
     .replace(/ · /g,'·');
 }
-// Each Chinese label is two characters. ASN uses its natural width.
+// Each Chinese label is two characters. ISP uses its natural width.
 function field(key, value) {
   return key + ': ' + value;
 }
@@ -67,7 +67,7 @@ function addressLines(side, address, location, attributes, provider) {
   const lines=[field(side,shortDetail(address))];
   if (location !== undefined) {
     lines.push(field('位置',location||'城市未知'),
-      field('属性',shortDetail(attributes)),field('ASN',organization(provider)));
+      field('属性',shortDetail(attributes)),field('ISP',organization(provider)));
   }
   return lines;
 }
@@ -77,23 +77,22 @@ function renderRow(r) {
   const group=label(r.group), target=label(r.target);
   const route=group===target ? compact(group,30) : compact(group,12)+'→'+compact(target,17);
   const entry = clean(r.entry);
-  const source = entry.endsWith('（DNS 候选）') ? ' [候选]' : entry.endsWith('（配置）') ? ' [配]' : '';
-  const [address,place,...provider] = entry.replace(/（(DNS 候选|配置|连接)）$/,'').split(' / ')[0].split(' · ');
+  const source = entry.endsWith('（推断）') ? ' [推]' : entry.endsWith('（DNS 候选）') ? ' [候选]' : entry.endsWith('（配置）') ? ' [配]' : '';
+  const [address,place] = entry.replace(/（(DNS 候选|配置|连接|推断)）$/,'').split(' / ')[0].split(' · ');
   const ip = direct ? '' : literal(address);
   const attributes = [r.kind||'类型未知',r.origin].filter(Boolean).join(' · ');
   const lines = [quality(r.score)+' '+route];
   if(ip) {
     const same = ip === r.ip;
     const location = cityByIP.get(ip) || (same && r.place) || place || '城市未知';
-    const org = provider.join(' · ');
     lines.push(...addressLines('入口',ip+source,location,entryLabel(ip),
-      preferredProvider(ip,same && (!org || org==='运营商 未知') ? r.network : org)));
+      preferredProvider(ip)));
   } else {
     lines.push(...addressLines('入口',direct ? '直连' : entry || '未取得'));
   }
   lines.push('');
   if(r.ip) {
-    lines.push(...addressLines('落地',r.ip,cityByIP.get(r.ip)||r.place||'城市未知',attributes,preferredProvider(r.ip,r.network)));
+    lines.push(...addressLines('落地',r.ip,cityByIP.get(r.ip)||r.place||'城市未知',attributes,preferredProvider(r.ip)));
   } else {
     lines.push(...addressLines('落地',r.error || (r.deferred ? '待下轮检测' : '本轮超时')));
   }
@@ -130,7 +129,7 @@ function end(message) {
       const key=r.entry||r.error||'查询未完成';
       reasons.set(key,(reasons.get(key)||0)+1);
     }
-    console.log('[GroupIP 2.10] 外部节点名 '+external.size+'，入口缺失 '+failures.length+'，'+
+    console.log('[GroupIP 2.11] 外部节点名 '+external.size+'，入口缺失 '+failures.length+'，'+
       Array.from(reasons,([k,v])=>k+' × '+v).join('，'));
   }
   const highest = [3,2,1,0,4].find(i => counts[i]) ?? 4;
@@ -454,24 +453,18 @@ async function completeEntryTypes(){
 
 // Keep ISP names distinct from AS owners and bare AS numbers.
 const providers=new Map();
-const providerKey='GroupIP_provider_v1';
+const providerKey='GroupIP_provider_v2';
 const lookupISP=options.includes('isp=1');
 function providerName(value){
-  const name=clean(value).replace(/^AS\d+[\s:-]+/i,'').trim();
+  const name=clean(value).replace(/\bAS\d+\b/gi,'').replace(/^[\s:-]+|[\s:-]+$/g,'');
   return /^(?:unknown|n\/a|null|none|未知|-+|(?:AS)?\d+)$/i.test(name) ? '' : name;
 }
 function rememberProvider(ip,data) {
-  const prev=providers.get(ip)||{};
   const isp=providerName(data.isp);
-  const org=providerName(data.org);
-  const asn=String(data.asn||'').replace(/^AS/i,'');
-  providers.set(ip,{isp:prev.isp||isp,org:org||prev.org,asn:/^[1-9]\d{0,9}$/.test(asn)?'AS'+asn:prev.asn});
+  if(isp&&!providers.has(ip)) providers.set(ip,isp);
 }
-function preferredProvider(ip,fallback){
-  const info=providers.get(ip)||{};
-  const raw=clean(fallback).replace(/^运营商 /,'');
-  const owner=providerName(raw.replace(/\s+AS\d+$/i,''));
-  return info.isp || info.org || owner || raw.match(/AS\d+$/i)?.[0] || info.asn || '未知';
+function preferredProvider(ip){
+  return providers.get(ip)||'未获取';
 }
 function applyLookup(ip,d){
   if(!d || d.success!==true || (d.ip && canonical(d.ip)!==canonical(ip))) return;
@@ -495,11 +488,11 @@ async function completeCities(){
   }
   for(const r of rows){
     collect(r.ip,r.place);
-    const [ip,place]=clean(r.entry).split(' · ');
+    const [ip,place]=clean(r.entry).replace(/（(DNS 候选|配置|连接|推断)）$/,'').split(' / ')[0].split(' · ');
     if(r.target!=='DIRECT')collect(ip,place);
   }
   const ips=[...pending].filter(ip=>!cache.has(ip) &&
-    (!cityByIP.has(ip) || (lookupISP&&!providers.get(ip)?.isp)));
+    (!cityByIP.has(ip) || (lookupISP&&!providers.has(ip))));
   if(!ips.length)return;
   let limited=false;
   const deadline=Date.now()+3200;
@@ -515,8 +508,8 @@ async function completeCities(){
               const d=JSON.parse(body);
               if(d.success===true && (!d.ip||canonical(d.ip)===canonical(ip))){
                 const record={success:true,ip,city:chineseCity(d.city),until:now+ttl,
-                  connection:{isp:providerName(d.connection?.isp),org:providerName(d.connection?.org),asn:d.connection?.asn}};
-                if(record.city||record.connection.isp||record.connection.org){
+                  connection:{isp:providerName(d.connection?.isp)}};
+                if(record.city||record.connection.isp){
                   cache.set(ip,record);
                   applyLookup(ip,record);
                 }
@@ -530,26 +523,9 @@ async function completeCities(){
   }),3500,null);
   if(cache.size)try{$persistentStore.write(JSON.stringify([...cache].slice(-256)),providerKey);}catch(_){}
 }
-// AS owner is a network attribution, not necessarily a retail ISP.
-function network(ip,data={}){
-  const asnOf=v=>{
-    const m=/^(?:AS)?([1-9]\d{0,9})$/i.exec(String(v||'').trim());
-    return m&&Number(m[1])<=4294967295?'AS'+m[1]:'';
-  };
-  const remote=asnOf(data.asn);
-  let org=clean(data.asOrganization),local='';
-  if(!org||!remote){
-    try{local=asnOf($utils.ipasn(ip));}catch(_){}
-    if(!org&&(!remote||!local||local===remote)){
-      try{org=clean($utils.ipaso(ip));}catch(_){}
-    }
-  }
-  const asn=remote||(!org||!data.asOrganization?local:'');
-  return '运营商 '+([org,asn].filter(Boolean).join(' ')||'未知');
-}
 const descriptions = new Map();
 function describe(ip) {
-  if (!descriptions.has(ip)) descriptions.set(ip, [ip, locationOf(ip), network(ip)].join(' · '));
+  if (!descriptions.has(ip)) descriptions.set(ip, [ip, locationOf(ip)].join(' · '));
   return descriptions.get(ip);
 }
 const known=new Map(), detailCache=new Map();
@@ -628,29 +604,66 @@ async function pool(items,run) {
     while(!finished && i<items.length) await run(items[i++]);
   }));
 }
+// Match only this run's IPPure probes. One reader serves concurrent groups.
+const running=new Set(), byURL=new Map();
+const runToken=String(Math.floor(Math.random()*1e9)).padStart(9,'0');
+let polling=false, lastScan=Promise.resolve();
+function socketIP(value){
+  const ip=literal(clean(value).replace(/\s*\([^()]*\)\s*$/,''));
+  return !ip || /^(?:198\.(?:18|19)\.|127\.|0\.0\.0\.0$|::1?$)/.test(ip) ? '' : ip;
+}
 function peerOf(rec) {
-  return literal(rec.proxyServerAddress) || literal(rec.proxyAddress) || literal(rec.proxyRemoteAddress);
+  return socketIP(rec.proxyServerAddress)||socketIP(rec.proxyAddress)||socketIP(rec.proxyRemoteAddress);
+}
+function directRecord(rec){
+  return rec.isDirect===true || /^(DIRECT|REJECT|DROP)$/i.test(clean(rec.finalPolicy||rec.policyName||rec.policy));
+}
+function capture(result,targets){
+  const records=Array.isArray(result)?result:result?.requests;
+  if(!Array.isArray(records)) return;
+  for(const rec of records){
+    const url=clean(rec?.URL||rec?.url).split(/[&#]/,1)[0];
+    if(!targets.has(url)) continue;
+    const prev=byURL.get(url)||{};
+    const merged={...prev};
+    for(const key of ['finalPolicy','policyName','policy','isDirect','proxyServerAddress','proxyAddress','proxyRemoteAddress','remoteAddress']){
+      if(rec[key]) merged[key]=rec[key];
+    }
+    byURL.set(url,merged);
+  }
+}
+function scanRunning(){
+  if(polling||finished||closed||!running.size) return;
+  polling=true;
+  lastScan=Promise.resolve().then(async()=>{
+    const targets=new Set([...running].filter(url=>{
+      const rec=byURL.get(url)||{};
+      return !peerOf(rec)&&!socketIP(rec.remoteAddress)&&!directRecord(rec);
+    }));
+    if(!targets.size)return;
+    capture(await bounded(local('/v1/requests/active'),450,{}),targets);
+  }).catch(()=>{}).then(()=>{
+    polling=false;
+    if(!finished&&!closed&&running.size) setTimeout(scanRunning,180);
+  });
 }
 async function enrich() {
-  const active = queue.filter(j => j.url && j.rows[0].target !== 'DIRECT');
-  if (!active.length) return;
-
-  const urls = new Set(active.map(j => j.url));
-  const byURL = new Map();
-  // Bound each source independently so a stalled DNS read cannot discard peers.
-  const recent = bounded(local('/v1/requests/recent'), 1600, {});
-  const history=await recent;
-  const records = Array.isArray(history) ? history : history.requests;
-  if (Array.isArray(records)) {
-    for (const rec of records) {
-      if (rec && urls.has(rec.url)) byURL.set(rec.url, rec);
+  const active=queue.filter(j=>j.url&&j.rows[0].target!=='DIRECT');
+  if(!active.length) return;
+  const urls=new Set(active.map(j=>j.url));
+  const recent=bounded(local('/v1/requests/recent'),1200,{});
+  await lastScan;
+  capture(await recent,urls);
+  for(const job of active){
+    if(directRecord(byURL.get(job.url)||{})) {
+      for(const row of job.rows) row.target='DIRECT';
     }
   }
   // A dynamic group can use a different node for every request.
   // Use only this probe's record, never the first or fastest member.
   await bounded(pool(active,async job=>{
     const row=job.rows[0], rec=byURL.get(job.url)||{};
-    if(!row.dynamic || row.host) return;
+    if(directRecord(rec)||!row.dynamic || row.host) return;
     const raw=clean(rec.finalPolicy || rec.policyName || rec.policy);
     const selected=byIdentifier.get(raw)?.name||raw;
     if(!selected || selected===row.owner || selected==='DIRECT' || sources.has(selected) ||
@@ -668,7 +681,8 @@ async function enrich() {
   // Only fetch missing addresses. Never follow redirects or store the subscription.
   if(allowSubscription) await bounded(pool(active,async job=>{
     const first=job.rows[0];
-    if(first.host || !first.source || peerOf(byURL.get(job.url)||{})) return;
+    const rec=byURL.get(job.url)||{};
+    if(first.target==='DIRECT'||first.host||!first.source||peerOf(rec)||socketIP(rec.remoteAddress)) return;
     const host=await subscriptionHost(first.source,first.target);
     if(!host || finished) return;
     for(const row of job.rows) {
@@ -681,15 +695,18 @@ async function enrich() {
   const candidates = hosts.size ? dnsIndex(dns, hosts) : new Map();
   for (const job of active) {
     const rec = byURL.get(job.url) || {};
+    if(directRecord(rec)) continue;
     const peer = peerOf(rec);
+    const remote=socketIP(rec.remoteAddress);
     const host = job.rows[0].host;
     let entry;
     if (peer) entry = describe(peer) + '（连接）';
-    else if (host && !literal(host)) {
+    else if(remote && (!host || literal(host)===remote ||
+      (!literal(host) && (!candidates.get(host)?.size || candidates.get(host).has(remote))))) {
+      entry=describe(remote)+(host && (literal(host)===remote || candidates.get(host)?.has(remote)) ? '（连接）' : '（推断）');
+    } else if (host && !literal(host)) {
       const ips = candidates.get(host) || new Set();
-      const match = literal(rec.remoteAddress);
-      if (ips.has(match)) entry = describe(match) + '（连接）';
-      else if (ips.size) {
+      if (ips.size) {
         const sample = Array.from(ips).slice(0, 3).map(describe);
         entry = sample.join(' / ') + (ips.size > 3 ? ' 等' + ips.size + '个' : '') + '（DNS 候选）';
       } else entry = allowDoH?'域名未解析':'域名无可用缓存';
@@ -717,8 +734,7 @@ function parse(body){
   const score=(typeof n==='number'||(typeof n==='string'&&/^\d+(\.\d+)?$/.test(n)))&&+n>=0&&+n<=100?+n:null;
   return {ip,score,place:locationOf(ip,d),
     kind:d.isResidential===true?'住宅':d.isHosting===true||d.isDatacenter===true||d.isDataCenter===true?'机房':d.isResidential===false?'非住宅（机房等）':'',
-    origin:d.isBroadcast===true?'广播':d.isBroadcast===false?'原生':'',
-    network:network(ip,d)};
+    origin:d.isBroadcast===true?'广播':d.isBroadcast===false?'原生':''};
 }
 function probe(policy,url){
   return new Promise(resolve=>{
@@ -735,9 +751,15 @@ function probe(policy,url){
 async function worker() {
   while (!finished && next < queue.length && Date.now() < stopStarting) {
     const job = queue[next++];
-    job.url = 'https://my.ippure.com/v1/info?gip=' + Date.now() + '-' + job.index;
+    job.url = 'https://my.ippure.com/v1/info?gip=' + Date.now() + runToken + '-' + job.index;
     if (job.rows[0].target !== 'DIRECT') scheduleLookup(job);
-    const result = await probe(job.policy, job.url);
+    const request=probe(job.policy,job.url);
+    if(job.rows[0].target!=='DIRECT'){
+      running.add(job.url);
+      if(running.size===1) scanRunning();
+    }
+    const result=await request;
+    running.delete(job.url);
     if (finished) return;
     for (const row of job.rows) Object.assign(row, result);
     job.ready = true;
