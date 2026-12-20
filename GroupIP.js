@@ -1,4 +1,4 @@
-// GroupIP 2.22.4 | Surge iOS | No routing changes. Only GET requests.
+// GroupIP 2.22.5 | Surge iOS | No routing changes. Only GET requests.
 // Set false to skip known direct routes. Dynamic groups may still use DIRECT.
 const includeDirect = true;
 const lookupParallel = 4;
@@ -187,7 +187,12 @@ function end(message) {
   if (finished) return;
   finished = true;
   cancelTimer(watchdog);
-  for (const row of queue) if (!row.url) row.deferred = true;
+  let waiting=0,missing=0,pending;
+  for(const row of queue){
+    if(!row.url){row.deferred=true;waiting++;}
+    else if(row.target!=='DIRECT'&&!row.entryIP)missing++;
+    if(!row.ready&&!pending)pending=row;
+  }
   const now = new Date();
   const counts = bands.map(() => 0);
   let count=0, timeouts=0;
@@ -206,15 +211,12 @@ function end(message) {
   if (summary.length) lines.push(summaryLine(summary.join(' ')));
   if (partial) lines.push('仅读到手选组');
   if (message) lines.push(message);
-  const waiting = queue.filter(j => !j.url).length;
   if (waiting) lines.push('待测 '+waiting+' 条');
   if (rows.length) lines.push((lines.length?'\n':'')+rows.map(renderRow).join('\n\n'));
-  const pending = queue.find(job => !job.ready);
   if (queue.length) {
     try { $persistentStore.write(String(pending ? pending.index : 0), cursorKey); } catch (_) {}
   }
-  const missing=queue.filter(r=>r.url && r.target!=='DIRECT'&&!r.entryIP).length;
-  if(missing) console.log('[GroupIP 2.22.4] 未匹配入口 '+missing);
+  if(missing) console.log('[GroupIP 2.22.5] 未匹配入口 '+missing);
   const highest = [3,2,1,0,4].find(i => counts[i]) ?? 4;
   const panel={
     title: headerDigits('出口 ' + count + '/' + rows.length + ' · 已评 ' + (count-counts[4]) + ' · ' + pad(now.getHours()) + ':' + pad(now.getMinutes())),
@@ -350,9 +352,16 @@ function countryCode(data){
   const code=clean(data?.country_code||data?.countryCode||data?.country).toUpperCase();
   return own(countryNames,code)?code:'';
 }
+// Keep local fallbacks separate so later provider data can take precedence.
+const geoFallback=new Map();
 function regionOf(ip){
   if(countryByIP.has(ip))return countryByIP.get(ip);
-  try{return countryCode({country:$utils.geoip(ip)});}catch(_){return '';}
+  if(!geoFallback.has(ip)){
+    let code='';
+    try{code=countryCode({country:$utils.geoip(ip)});}catch(_){}
+    geoFallback.set(ip,code);
+  }
+  return geoFallback.get(ip);
 }
 function position(ip,city){
   const country=countryNames[regionOf(ip)];
@@ -367,8 +376,14 @@ function locationOf(ip,data={}) {
   const code=regionOf(ip);
   return ({HK:'香港',MO:'澳门',SG:'新加坡'})[code.toUpperCase()] || '城市未知';
 }
-function publicAddress(ip) {
-  if (!ip || literal(ip)!==ip) return false;
+const publicChecks=new Map();
+function publicAddress(ip){
+  if(!ip)return false;
+  if(!publicChecks.has(ip))publicChecks.set(ip,isPublicLiteral(ip));
+  return publicChecks.get(ip);
+}
+function isPublicLiteral(ip) {
+  if (literal(ip)!==ip) return false;
   if (ip.includes(':')) return /^[23][0-9a-f]{3}:/i.test(ip) && !/^(?:2001:db8:|3fff:[0-9a-f]{0,3}:)/i.test(ip);
   const [a,b,c]=ip.split('.').map(Number);
   return a>0 && a<224 && a!==10 && a!==127 && !(a===100&&b>=64&&b<=127) &&
@@ -442,6 +457,7 @@ async function completeEntryTypes(){
     if(row.target!=='DIRECT'&&publicAddress(row.entryIP))unique.add(row.entryIP);
     if(v6Supplement&&ipv6Public(row.ip)&&needsKind(row))unique.add(row.ip);
   }
+  for(const ip of entryTypes.keys())unique.delete(ip);
   if(!unique.size)return;
   const now=Date.now();
   const cache=readCache(typeCacheKey,now), {saved}=cache;
@@ -449,7 +465,6 @@ async function completeEntryTypes(){
   const previousCalls=calls.length;
   let pause=Math.min(now+3600000,Number(saved.pause)||0);
   await pool([...unique],async ip=>{
-    if(entryTypes.has(ip))return;
     const labelInCache=cache.get(ip)?.label;
     if(validTypes.has(labelInCache))return entryTypes.set(ip,labelInCache);
     if(Date.now()>=started+47000)return;
@@ -493,20 +508,24 @@ function applyLookup(ip,d){
 async function completeCities(){
   if(!onlineCities || finished) return;
   const pending=new Set(), now=Date.now();
-  const cache=readCache(providerKey,now);
   function collect(ip,place){
     if(!publicAddress(ip))return;
     if(!cityByIP.has(ip) && place && !place.endsWith('未知'))cityByIP.set(ip,place);
-    if(pending.has(ip))return;
-    applyLookup(ip,cache.get(ip));
     pending.add(ip);
   }
   for(const r of rows){
     collect(r.ip,r.place);
     if(r.entryIP)collect(r.entryIP,entryCity(r.entryIP));
   }
-  // A cached city alone must not suppress a missing ISP lookup (or vice versa).
-  const ips=[...pending].filter(ip=>!cityByIP.has(ip) || !regionOf(ip) || (lookupISP&&!providers.has(ip)));
+  // Avoid parsing the fallback cache when IPPure or IPQuery supplied all fields.
+  const incomplete=ip=>!cityByIP.has(ip)||!countryByIP.has(ip)||(lookupISP&&!providers.has(ip));
+  const candidates=[...pending].filter(incomplete);
+  if(!candidates.length)return;
+  const cache=readCache(providerKey,now);
+  const ips=candidates.filter(ip=>{
+    applyLookup(ip,cache.get(ip));
+    return !cityByIP.has(ip)||!regionOf(ip)||(lookupISP&&!providers.has(ip));
+  });
   if(!ips.length)return;
   let limited=false;
   await pool(ips,async ip=>{
@@ -619,10 +638,10 @@ async function bounded(task,ms,fallback){
   finally{cancelTimer(timer);}
 }
 
-async function pool(items,run) {
+async function pool(items,run,deadline=Infinity) {
   let i=0;
   await Promise.all(Array.from({length:Math.min(lookupParallel,items.length)},async()=>{
-    while(!finished && i<items.length) await run(items[i++]);
+    while(!finished && i<items.length && Date.now()<deadline) await run(items[i++]);
   }));
 }
 // Match only this run's IPPure probes. One reader serves concurrent groups.
@@ -747,13 +766,18 @@ function sectionNames(content){
 async function completeSelections(all,decisions,groups){
   const noGroupData=!Object.keys(groups).length;
   const missing=[...all].filter(g=>!clean(decisions[g])&&(noGroupData||own(groups,g)));
-  const found=new Map();
-  await bounded(pool(missing,async g=>{
-    const data=await bounded(local('/v1/policy_groups/select?group_name='+encodeURIComponent(g)),450,{});
+  if(!missing.length)return decisions;
+  const result=Object.assign(Object.create(null),decisions);
+  const deadline=Date.now()+1200;
+  await pool(missing,async g=>{
+    const remaining=deadline-Date.now();
+    if(remaining<=0)return;
+    const path='/v1/policy_groups/select?group_name='+encodeURIComponent(g);
+    const data=await bounded(local(path),Math.min(450,remaining),{});
     const selected=clean(data.policy);
-    if(selected && selected!==g)found.set(g,selected);
-  }),1200,null);
-  return Object.assign(Object.create(null),decisions,Object.fromEntries(found));
+    if(selected&&selected!==g)result[g]=selected;
+  },deadline);
+  return result;
 }
 async function main(){
   const [names,configured]=await Promise.all([

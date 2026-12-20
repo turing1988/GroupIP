@@ -504,3 +504,40 @@ runtimeChecks().catch(e=>{console.error(e);process.exitCode=1});
  }
  console.log('Shield and dynamic colors passed');
 }
+
+async function lookupBudgetTests(){
+ let now=0,geo=0,reads=0,requests=0;
+ const timers=[];
+ const ctx={
+   Date:class extends Date{static now(){return now;}},
+   setTimeout:(fn,ms)=>timers.push([now+ms,fn]),
+   $httpAPI:()=>{requests++;},
+   $utils:{geoip:()=>{geo++;return 'US';}},
+   $persistentStore:{read:()=>{reads++;return null;}},
+   $argument:'isp=1'
+ };
+ vm.runInNewContext(src.split('// Panel entry point')[0],ctx);
+ const ip='1.1.1.1';
+ for(let i=0;i<100;i++)assert.equal(ctx.regionOf(ip),'US');
+ const localGeos=geo;
+ ctx.input=Array.from({length:100},()=>ctx.parse(JSON.stringify({ip,countryCode:'AU',city:'Sydney',isp:'Example'})));
+ assert.equal(ctx.regionOf(ip),'AU');
+ await vm.runInNewContext('rows=input;completeCities()',ctx);
+ const names=new Set(Array.from({length:100},(_,i)=>'G'+i));
+ const result=ctx.completeSelections(names,{},{});
+ let finish;
+ result.then(()=>{finish=now;});
+ await new Promise(setImmediate);
+ while(timers.length){
+   timers.sort((a,b)=>a[0]-b[0]);
+   const [at,fn]=timers.shift();
+   now=at;fn();await new Promise(setImmediate);
+ }
+ await result;
+ console.log({localGeos,reads,requests,finish});
+ assert.equal(localGeos,1);
+ assert.equal(reads,0);
+ assert.equal(requests,12);
+ assert.equal(finish,1200);
+}
+lookupBudgetTests().catch(e=>{console.error(e);process.exitCode=1});
