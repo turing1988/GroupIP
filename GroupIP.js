@@ -1,4 +1,4 @@
-// GroupIP 2.22.0 | Surge iOS | No routing changes. Only GET requests.
+// GroupIP 2.22.1 | Surge iOS | No routing changes. Only GET requests.
 // Set false to skip known direct routes. Dynamic groups may still use DIRECT.
 const includeDirect = true;
 const lookupParallel = 4;
@@ -14,10 +14,9 @@ const cacheTTL = 6*60*60*1000;
 const requestTimeout=8;
 const scriptTimeout=60;
 const refreshMinutes=integerOption('refresh');
-const autoMs=Number.isSafeInteger(refreshMinutes*60000)&&refreshMinutes*60>scriptTimeout
-  ?refreshMinutes*60000:0;
+const cronEnabled=Number.isSafeInteger(refreshMinutes*60000)&&refreshMinutes*60>scriptTimeout;
 const panelKey='GroupIP_lastPanel_v1',lockKey='GroupIP_running_v1';
-const isCron=typeof $cronexp!=='undefined'||options.includes('mode=cron');
+const isCron=options.includes('mode=cron')||(typeof $cronexp==='string'&&!!$cronexp.trim());
 const trigger=typeof $trigger==='string'?$trigger:'';
 const isPanel=!isCron&&(trigger==='button'||trigger==='auto-interval'||
   (typeof $input!=='undefined'&&$input?.purpose==='panel'));
@@ -34,18 +33,28 @@ function cachedPanel(last){
     {title:'策略组入口与落地',content:'点按刷新 · 直连组也会访问 IPPure',icon:'network'};
 }
 function cronDue(last){
-  if(!autoMs)return false;
   const prior=last?.started??last?.time;
   if(!Number.isFinite(prior)||started<prior)return true;
   // Compare scheduled minutes to tolerate small differences in iOS wake-up time.
   return started-prior>scriptTimeout*1000 &&
     Math.floor(started/60000)-Math.floor(prior/60000)>=refreshMinutes;
 }
-function release(){
-  if(stored(lockKey)?.owner===owner)save(lockKey,null);
+let hasLock=false, watchdog;
+function cancelTimer(timer){
+  if(typeof clearTimeout==='function'&&timer!=null)clearTimeout(timer);
+}
+function finishPanel(panel,count){
+  const owns=hasLock&&stored(lockKey)?.owner===owner;
+  const usable=!isCron||rows.length>0;
+  const written=usable&&(owns||!hasLock)&&save(panelKey,{started,time:Date.now(),panel});
+  if(owns)save(lockKey,null);
+  if(isCron){
+    const status=!usable?'未读取到策略组，保留缓存':written?'已更新缓存':'未更新缓存';
+    console.log('[GroupIP Cron] '+new Date().toISOString()+' '+status+' 出口 '+count+'/'+rows.length);
+  }
 }
 function startRun(){
-  if(isCron&&!autoMs){$done();return;}
+  if(isCron&&!cronEnabled)return $done();
   if(isPanel||isCron){
     const last=stored(panelKey);
     if(isPanel&&trigger==='auto-interval')return $done(cachedPanel(last));
@@ -55,10 +64,14 @@ function startRun(){
       if(isCron)return $done();
       return $done(cachedPanel(last));
     }
-    const acquired=save(lockKey,{owner,until:started+scriptTimeout*1000});
-    if(isCron&&(!acquired||stored(lockKey)?.owner!==owner))return $done();
+    hasLock=save(lockKey,{owner,until:started+scriptTimeout*1000});
+    if(!hasLock&&isCron)return $done();
+    if(hasLock&&stored(lockKey)?.owner!==owner){
+      if(isCron)return $done();
+      return $done(cachedPanel(last));
+    }
   }
-  setTimeout(()=>end('本轮超时，刷新续测'),(scriptTimeout-4)*1000);
+  watchdog=setTimeout(()=>end('本轮超时，刷新续测'),(scriptTimeout-4)*1000);
   main().catch(()=>end('读取策略或处理结果失败，请重新刷新。'));
 }
 const stopStarting = started + 27000; // reserve time for the last probes and enrichment
@@ -162,6 +175,7 @@ function renderRow(r) {
 function end(message) {
   if (finished) return;
   finished = true;
+  cancelTimer(watchdog);
   for (const row of queue) if (!row.url) row.deferred = true;
   const now = new Date();
   const counts = bands.map(() => 0);
@@ -189,17 +203,13 @@ function end(message) {
     try { $persistentStore.write(String(pending ? pending.index : 0), cursorKey); } catch (_) {}
   }
   const missing=queue.filter(r=>r.url && r.target!=='DIRECT'&&!r.entryIP).length;
-  if(missing) console.log('[GroupIP 2.22.0] 未匹配入口 '+missing);
+  if(missing) console.log('[GroupIP 2.22.1] 未匹配入口 '+missing);
   const highest = [3,2,1,0,4].find(i => counts[i]) ?? 4;
   const panel={
     title: '出口 ' + count + '/' + rows.length + ' · 已评 ' + (count-counts[4]) + ' · ' + pad(now.getHours()) + ':' + pad(now.getMinutes()),
     content: lines.join('\n'), icon: 'network', 'icon-color': bands[highest][3]
   };
-  if(isPanel||isCron){
-    // A failed background read must not erase a previous usable panel.
-    if(!isCron||rows.length)save(panelKey,{started,time:Date.now(),panel});
-    release();
-  }
+  if(isPanel||isCron)finishPanel(panel,count);
   if(isCron)$done();
   else $done(panel);
 }
@@ -395,8 +405,7 @@ function getJSON(url,policy){
 }
 // Keep existing on-device cache formats. Only write changed records.
 function readCache(key,now){
-  let saved;
-  try{saved=JSON.parse($persistentStore.read(key)||'{}');}catch(_){}
+  let saved=stored(key);
   if(Array.isArray(saved))saved={items:saved};
   const items=new Map();
   for(const pair of Array.isArray(saved?.items)?saved.items:[]){
@@ -411,7 +420,7 @@ function readCache(key,now){
     save(meta,force=false){
       if(!dirty&&!force)return;
       const entries=[...items].slice(-256);
-      try{$persistentStore.write(JSON.stringify(meta?{...meta,items:entries}:entries),key);}catch(_){}
+      save(key,meta?{...meta,items:entries}:entries);
     }
   };
 }
@@ -589,9 +598,15 @@ function entryCity(ip) {
   }
   return cityByIP.get(ip);
 }
-const bounded = (task, ms, fallback) => Promise.race([
-  task.catch(() => fallback), new Promise(resolve => setTimeout(() => resolve(fallback), ms))
-]);
+// Drop pending timers as soon as a request settles, even on rejection.
+async function bounded(task,ms,fallback){
+  let timer;
+  try{
+    const limit=new Promise(resolve=>{timer=setTimeout(()=>resolve(fallback),ms);});
+    return await Promise.race([task,limit]);
+  }catch(_){return fallback;}
+  finally{cancelTimer(timer);}
+}
 
 async function pool(items,run) {
   let i=0;

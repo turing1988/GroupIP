@@ -434,3 +434,46 @@ refreshTests().catch(e=>{console.error(e);process.exitCode=1});
  }
  console.log('Module timer expansion checks passed');
 }
+
+// Run the published argument defaults with real timers and count all API access.
+async function runtimeChecks(){
+ const mod=fs.readFileSync('GroupIP.sgmodule','utf8');
+ const params=Object.fromEntries(mod.match(/^#!arguments=(.+)$/m)[1].split(',').map(v=>v.split(':')));
+ const store=new Map(),timers=new Set(),logs=[];
+ let reads=0,local=0,http=0,replace=false;
+ async function launch(line){
+   const arg=line.match(/argument="([^"]+)"/)[1].replace(/\{\{\{(\w+)\}\}\}/g,(_,key)=>params[key]);
+   const cron=line.includes('type=cron');
+   return new Promise((resolve,reject)=>{
+     const ctx={$argument:arg,$cronexp:cron?'*/15 * * * *':'',$trigger:cron?'timer':'button',
+       setTimeout:(fn,ms)=>{const t=setTimeout(()=>{timers.delete(t);fn();},ms);timers.add(t);return t;},
+       clearTimeout:t=>{timers.delete(t);clearTimeout(t);},
+       console:{log:s=>logs.push(s)},$persistentStore:{read:k=>{reads++;return store.get(k)},write:(v,k)=>store.set(k,v)},
+       $surge:{selectGroupDetails:()=>({decisions:{PrivateGroup:'DIRECT'}})},
+       $httpAPI:(m,p,b,cb)=>{local++;cb(p.includes('policies?')?{'policy-groups':['PrivateGroup']}:{});},
+       $httpClient:{get:(o,cb)=>{http++;if(replace)store.set('GroupIP_running_v1','{"owner":"new"}');
+         setImmediate(()=>cb(null,{status:200},'{"ip":"192.0.2.5","fraudScore":20}'));}},
+       $done:resolve};
+     try{vm.runInNewContext(src,ctx);}catch(e){reject(e);}
+   });
+ }
+ const lines=mod.split('\n').filter(l=>l.includes('type=cron'));
+ for(const wake of ['false','true']){
+   params.wake=wake;
+   for(const line of lines)await launch(line);
+ }
+ assert.equal(reads+local+http+timers.size+logs.length,0);
+ const cron=lines.find(l=>l.includes('GroupIPCron15 '));
+ params.refresh='15';
+ await launch(cron);
+ assert.equal(http,1);assert.equal(timers.size,0);
+ assert(logs[0].includes('已更新缓存')&&!/192\.0|PrivateGroup/.test(logs[0]));
+ const old=store.get('GroupIP_lastPanel_v1');
+ replace=true;
+ await launch(mod.split('\n').find(l=>l.includes('type=generic')));
+ assert.equal(http,2);assert.equal(timers.size,0);
+ assert.equal(store.get('GroupIP_lastPanel_v1'),old);
+ assert.equal(JSON.parse(store.get('GroupIP_running_v1')).owner,'new');
+ console.log('Disabled Cron: '+lines.length*2+' calls, no API access. Timer cleanup, log privacy and cache ownership passed.');
+}
+runtimeChecks().catch(e=>{console.error(e);process.exitCode=1});
