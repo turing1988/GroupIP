@@ -1,4 +1,4 @@
-// GroupIP 2.22.1 | Surge iOS | No routing changes. Only GET requests.
+// GroupIP 2.22.2 | Surge iOS | No routing changes. Only GET requests.
 // Set false to skip known direct routes. Dynamic groups may still use DIRECT.
 const includeDirect = true;
 const lookupParallel = 4;
@@ -29,7 +29,7 @@ function save(key,value){
   try{return $persistentStore.write(JSON.stringify(value),key)!==false;}catch(_){return false;}
 }
 function cachedPanel(last){
-  return last?.panel?.title&&typeof last.panel.content==='string'?last.panel:
+  return last?.panel?.title&&typeof last.panel.content==='string'?{...last.panel,content:last.panel.content.replace(/^纯净度 /,'统计 ')}:
     {title:'策略组入口与落地',content:'点按刷新 · 直连组也会访问 IPPure',icon:'network'};
 }
 function cronDue(last){
@@ -192,7 +192,7 @@ function end(message) {
   const summary=bands.slice(0,4).map((b,i)=>counts[i] ? b[1]+' '+counts[i] : '').filter(Boolean);
   if (counts[4]) summary.push('⚪ ? '+counts[4]);
   if (timeouts) summary.push('⚪ - '+timeouts);
-  if (summary.length) lines.push('纯净度 '+summary.join(' '));
+  if (summary.length) lines.push('统计 '+summary.join(' '));
   if (partial) lines.push('仅读到手选组');
   if (message) lines.push(message);
   const waiting = queue.filter(j => !j.url).length;
@@ -203,7 +203,7 @@ function end(message) {
     try { $persistentStore.write(String(pending ? pending.index : 0), cursorKey); } catch (_) {}
   }
   const missing=queue.filter(r=>r.url && r.target!=='DIRECT'&&!r.entryIP).length;
-  if(missing) console.log('[GroupIP 2.22.1] 未匹配入口 '+missing);
+  if(missing) console.log('[GroupIP 2.22.2] 未匹配入口 '+missing);
   const highest = [3,2,1,0,4].find(i => counts[i]) ?? 4;
   const panel={
     title: '出口 ' + count + '/' + rows.length + ' · 已评 ' + (count-counts[4]) + ' · ' + pad(now.getHours()) + ':' + pad(now.getMinutes()),

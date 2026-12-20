@@ -10,6 +10,7 @@ const src=fs.readFileSync('GroupIP.js','utf8');
  assert.equal(context.position('192.0.2.2','深圳'),'深圳');
  context.parse('{"ip":"192.0.2.3","countryCode":"SG"}');
  assert.equal(context.position('192.0.2.3','新加坡'),'新加坡');
+ assert.equal(context.cachedPanel({panel:{title:'G',content:'纯净度 🟢 2'}}).content,'统计 🟢 2');
  const row={group:'USA',target:'LA',score:6,ip:'192.0.2.1',kind:'住宅',origin:'原生',entryIP:'192.0.2.2'};
  const lines=context.renderRow(row).split('\n');
  assert.equal(lines[0],'🟢 6\u2007 USA·LA');
@@ -38,7 +39,7 @@ const src=fs.readFileSync('GroupIP.js','utf8');
  ctx.input.push({group:'Failed',target:'N',error:'超时'});
  vm.runInNewContext(src.split('// Panel entry point')[0],ctx);
  vm.runInNewContext('rows=input;end()',ctx);
- assert(output.content.startsWith('纯净度 🟢 2 🟡 2 🟠 2 🔴 2 ⚪ ? 1 ⚪ - 1\n\n'));
+ assert(output.content.startsWith('统计 🟢 2 🟡 2 🟠 2 🔴 2 ⚪ ? 1 ⚪ - 1\n\n'));
  assert(output.title.includes('出口 9/10 · 已评 8'));
 }
 {
@@ -46,7 +47,7 @@ const src=fs.readFileSync('GroupIP.js','utf8');
  const ctx={$done:r=>output=r};
  vm.runInNewContext(src.split('// Panel entry point')[0],ctx);
  vm.runInNewContext("rows=[{group:'G',target:'N',error:'超时'}];end()",ctx);
- assert(output.content.startsWith('纯净度 ⚪ - 1\n\n'));
+ assert(output.content.startsWith('统计 ⚪ - 1\n\n'));
 }
 // Mock the entry lookup. No network or real subscription.
 async function entryTests() {
@@ -207,7 +208,7 @@ async function orderAndIPv6(){
   }},$done:r=>{panel=r.content}};
  vm.runInNewContext(src,ctx);
  for(let i=0;i<10&&!panel;i++)await new Promise(setImmediate);
- assert(panel.startsWith('纯净度 🟢 1 🔴 1 ⚪ ? 1\n\n'));
+ assert(panel.startsWith('统计 🟢 1 🔴 1 ⚪ ? 1\n\n'));
  assert.deepEqual(panel.split('\n').filter(x=>/^[🔴⚪🟢]/u.test(x)),['🔴 91 Z·slow','⚪ ?\u2007\u200a B·node','🟢 1\u2007 A·fast']);
  assert(panel.includes('入口: 2001:db8::abcd\n')&&panel.includes('落地: 2001:db8:0:1::443\n'));
  assert(!/SECRET|sub\.invalid/.test(panel+calls.join()+logs.join()));
@@ -260,11 +261,11 @@ async function ipv6EnrichmentTests(){
   const full=await run(opt,'offline');
   assert(full.output.includes('属性: 移动网络\n网络: Entry ISP'));
   assert(full.output.includes('属性: 机房·原生\n网络: Exit ISP'));
-  assert(full.output.startsWith('纯净度 🟡 2\n\n🟡 31 Z·one'));
+  assert(full.output.startsWith('统计 🟡 2\n\n🟡 31 Z·one'));
   assert.equal(full.calls.filter(x=>x.includes('ipquery.io')).length,2);
   assert.equal(full.calls.length,4);
   assert(full.output.includes('位置: 美国·旧金山')&&full.output.includes('位置: 日本·东京'));
-  assert((await run(opt,'zero')).output.startsWith('纯净度 🟢 2\n\n🟢 0\u2007 Z·one·Q'));
+  assert((await run(opt,'zero')).output.startsWith('统计 🟢 2\n\n🟢 0\u2007 Z·one·Q'));
   const partial=await run(opt,'partial');
   assert(partial.calls.slice(2,4).every(url=>url.includes('ipquery.io')));
   assert(partial.output.includes('属性: 住宅\n网络: Recovered ISP'));
